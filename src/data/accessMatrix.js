@@ -1,5 +1,5 @@
 const KEY     = 'access_matrix';
-const VERSION = 21;
+const VERSION = 22;
 
 // Flat list of every navigable item — used by both Sidebar and ManageAccess
 export const MENU_ITEMS = [
@@ -9,6 +9,7 @@ export const MENU_ITEMS = [
   { key: 'apps/spx-pivots/current-pivots',                  label: 'Current Pivots',          level: 2 },
   { key: 'apps/spx-pivots/key-levels',                      label: 'Key Levels',              level: 2 },
   { key: 'apps/spx-pivots/historical-performance',          label: 'Historical Performance',  level: 2 },
+  { key: 'apps/spx-pivots/prior-close-spreads',             label: 'Prior Close Spreads',     level: 2 },
   { key: 'apps/spx-pivots/chart-view',                      label: 'Chart View',              level: 2 },
   { key: 'apps/spx-backtest',                               label: 'SPX Backtester',          level: 1 },
   { key: 'apps/spx-backtest/run',                           label: 'Run Backtest',            level: 2 },
@@ -68,6 +69,7 @@ export const DEFAULT_MATRIX = {
   'apps/spx-pivots/current-pivots':                 { subscriber: true,  admin: true,  superuser: true  },
   'apps/spx-pivots/key-levels':                     { subscriber: true,  admin: true,  superuser: true  },
   'apps/spx-pivots/historical-performance':         { subscriber: true,  admin: true,  superuser: true  },
+  'apps/spx-pivots/prior-close-spreads':            { subscriber: true,  admin: true,  superuser: true  },
   'apps/spx-pivots/chart-view':                     { subscriber: true,  admin: true,  superuser: true  },
   'apps/market-sentiment':                          { subscriber: true,  admin: true,  superuser: true  },
   'apps/market-sentiment/intraday-pulse':           { subscriber: true,  admin: true,  superuser: true  },

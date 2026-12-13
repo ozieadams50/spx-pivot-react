@@ -14,6 +14,7 @@ const FULL_NAV = [
           { title: 'Current Pivots',        path: '/spx-pivots',         matrixKey: 'apps/spx-pivots/current-pivots'         },
           { title: 'Key Levels',            path: '/spx-pivots/key-levels', matrixKey: 'apps/spx-pivots/key-levels'          },
           { title: 'Historical Performance', path: '/spx-pivots/history', matrixKey: 'apps/spx-pivots/historical-performance' },
+          { title: 'Prior Close Spreads',    path: '/spx-pivots/prior-close-spreads', matrixKey: 'apps/spx-pivots/prior-close-spreads' },
           { title: 'Chart View',             path: '/spx-pivots/charts',  matrixKey: 'apps/spx-pivots/chart-view'             },
         ],
       },

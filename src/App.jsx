@@ -11,6 +11,7 @@ import SPXBacktest from './pages/SPXBacktest';
 import Placeholder from './pages/Placeholder';
 import ChartView from './pages/ChartView';
 import HistoricalPerformance from './pages/HistoricalPerformance';
+import PriorCloseSpreads from './pages/PriorCloseSpreads';
 import SubscriberCommentary from './pages/SubscriberCommentary';
 import CommentaryHistory from './pages/CommentaryHistory';
 import SetMarketSentiment from './pages/SetMarketSentiment';
@@ -79,6 +80,7 @@ function AppRoutes() {
         <Route path="squeeze-scanner"    element={<Guard matrixKey="apps/squeeze-scanner/dashboard"><SqueezeScanner /></Guard>} />
         <Route path="liquidity-scanner"  element={<Guard matrixKey="apps/liquidity-scanner/dashboard"><LiquidityScanner /></Guard>} />
         <Route path="spx-pivots/history" element={<Guard matrixKey="apps/spx-pivots/history"><HistoricalPerformance /></Guard>} />
+        <Route path="spx-pivots/prior-close-spreads" element={<Guard matrixKey="apps/spx-pivots/prior-close-spreads"><PriorCloseSpreads /></Guard>} />
 
         {/* Pre-Earnings Runners */}
         <Route path="earnings"           element={<Guard matrixKey="apps/pre-earnings/summary"><PreEarningsRunners /></Guard>} />

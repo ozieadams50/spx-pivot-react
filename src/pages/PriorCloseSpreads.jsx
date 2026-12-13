@@ -1,0 +1,495 @@
+import { useState, useMemo } from 'react';
+import { apiFetch } from '../lib/api';
+import PageGuide from '../components/PageGuide';
+import { useAuth } from '../context/AuthContext';
+
+// Prior Close Spreads — how often a 0DTE credit spread placed at (or 5 / 10 pts
+// beyond) the prior day's close expired worthless. Puts on gap-up days, calls
+// on gap-down days. Backend: GET /historical/prior-close-spreads (ohlc_fetcher).
+
+const OFFSETS = ['0', '5', '10'];
+const OFFSET_LABEL = { '0': 'At Prior Close', '5': '5 Pts Away', '10': '10 Pts Away' };
+const OFFSET_SHORT = { '0': 'PC', '5': '±5', '10': '±10' };
+
+const FILTERS = [
+  { v: 'all',      l: 'All Gaps' },
+  { v: 'gap_up',   l: 'Gap Up' },
+  { v: 'gap_down', l: 'Gap Down' },
+  { v: 'edge',     l: 'Edge Setup' },
+];
+const FILTER_TEXT = {
+  all:      'Every day that opened above or below the prior close',
+  gap_up:   'Only days that opened above the prior close (put spreads)',
+  gap_down: 'Only days that opened below the prior close (call spreads)',
+  edge:     'Gap of at least ¼ of the 14-day average range AND an open beyond the prior day’s high (gap up) or low (gap down)',
+};
+
+function threeYearsAgo() {
+  const d = new Date();
+  d.setFullYear(d.getFullYear() - 3);
+  return d.toISOString().slice(0, 10);
+}
+
+const DEFAULTS = {
+  start_date:    threeYearsAgo(),
+  end_date:      new Date().toISOString().slice(0, 10),
+  day_filter:    'edge',
+  spread_width:  '5',
+  round_strikes: true,
+};
+
+// ── Small UI pieces (same look as Historical Performance) ───────────────────
+
+function MetricCard({ label, value, sub, sub2, color = 'text-[var(--c-text-primary)]', tooltip }) {
+  return (
+    <div className="group relative rounded-xl border border-[var(--c-border)] bg-[var(--c-bg-panel)] p-3 cursor-default">
+      {tooltip && (
+        <div className="pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-50 w-60 -translate-x-1/2 rounded-xl border border-[var(--c-border)] bg-[var(--c-bg-dropdown)] p-3 opacity-0 shadow-2xl transition-opacity duration-150 group-hover:opacity-100">
+          {tooltip.map((line, i) => (
+            <p key={i} className={i === 0 ? 'text-[11px] font-semibold text-[var(--c-text-primary)]' : 'mt-1 text-[10px] text-[var(--c-text-muted)]'}>
+              {line}
+            </p>
+          ))}
+        </div>
+      )}
+      <p className="text-[10px] font-semibold uppercase tracking-widest text-[var(--c-text-dimmed)]">{label}</p>
+      <p className={`mt-1 text-xl font-bold leading-none ${color}`}>{value}</p>
+      {sub !== undefined && <p className="mt-0.5 text-[10px] text-[var(--c-text-dimmed)]">{sub}</p>}
+      {sub2 !== undefined && <p className="mt-0.5 text-[10px] text-[var(--c-text-faint)]">{sub2}</p>}
+    </div>
+  );
+}
+
+function Seg({ options, value, onChange }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {options.map(o => (
+        <button key={o.v} type="button" onClick={() => onChange(o.v)}
+          className={`flex-1 whitespace-nowrap rounded-lg border px-1.5 py-1.5 text-xs font-medium transition ${
+            value === o.v
+              ? 'border-cyan-500/50 bg-cyan-500/15 text-[var(--c-cyan)]'
+              : 'border-[var(--c-border)] bg-[var(--c-hover)] text-[var(--c-text-muted)] hover:border-white/20'
+          }`}>
+          {o.l ?? o.v}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const inputCls = 'w-full rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-page)] px-2 py-1.5 text-sm text-[var(--c-text-primary)] outline-none focus:border-cyan-500/50';
+const Lbl = ({ children }) => (
+  <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--c-text-dimmed)]">{children}</label>
+);
+
+const RESULT_BADGE = {
+  win:     { cls: 'bg-emerald-500/20 text-[var(--c-emerald-strong)]', label: 'WIN' },
+  partial: { cls: 'bg-amber-500/20 text-[var(--c-amber)]',            label: 'PART' },
+  loss:    { cls: 'bg-rose-500/20 text-[var(--c-rose-strong)]',       label: 'LOSS' },
+};
+
+const money = v => (v == null ? '—' : `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(0)}`);
+const winColor = pct =>
+  pct >= 90 ? 'text-[var(--c-emerald-strong)]' : pct >= 80 ? 'text-[var(--c-emerald)]' : pct >= 70 ? 'text-[var(--c-amber)]' : 'text-[var(--c-rose)]';
+
+// ── Row of three offset cards for one spread type ───────────────────────────
+
+function SpreadRow({ title, subtitle, accent, stats, side, canSeePnl, width }) {
+  const A = {
+    emerald: 'border-emerald-500/30 bg-emerald-500/[0.05] text-[var(--c-emerald)]',
+    rose:    'border-rose-500/30 bg-rose-500/[0.05] text-[var(--c-rose)]',
+    cyan:    'border-cyan-500/30 bg-cyan-500/[0.05] text-[var(--c-cyan)]',
+  }[accent];
+  if (!stats) return null;
+  const dir = side === 'put' ? 'below' : side === 'call' ? 'above' : 'beyond';
+  return (
+    <div className={`rounded-2xl border p-3 ${A.split(' ').slice(0, 2).join(' ')}`}>
+      <div className="mb-2 flex items-baseline gap-2 px-1">
+        <p className={`text-xs font-bold ${A.split(' ')[2]}`}>{title}</p>
+        <p className="text-[10px] text-[var(--c-text-dimmed)]">{subtitle}</p>
+      </div>
+      <div className="grid grid-cols-3 gap-3">
+        {OFFSETS.map(o => {
+          const s = stats[o];
+          const pts = o === '0' ? 'at the prior close' : `${o} pts ${dir} the prior close`;
+          return (
+            <MetricCard key={o}
+              label={OFFSET_LABEL[o]}
+              value={`${s.win_pct}%`}
+              color={winColor(s.win_pct)}
+              sub={`${s.wins} W · ${s.partials} P · ${s.losses} L  of ${s.days}`}
+              sub2={canSeePnl && s.total_pnl != null
+                ? `Never touched ${s.untouched_pct}% · Est. P&L ${money(s.total_pnl)}`
+                : `Never touched ${s.untouched_pct}%`}
+              tooltip={[
+                `${s.wins} of ${s.days} days (${s.win_pct}%) expired worthless`,
+                `Short strike ${pts}, long strike ${width} pts further out.`,
+                `Win = SPX closed on the safe side of the short strike. Partial = closed between the two strikes. Loss = closed past the long strike.`,
+                `Never touched = SPX did not trade through the short strike at any point that day (${s.untouched} days).`,
+                ...(canSeePnl && s.total_pnl != null
+                  ? [`Est. P&L sells one spread each day at the estimated opening credit (avg $${s.avg_credit}) and holds to the close.`]
+                  : []),
+              ]}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── Main page ────────────────────────────────────────────────────────────────
+
+export default function PriorCloseSpreads() {
+  const { role }   = useAuth();
+  const canSeePnl  = role === 'admin' || role === 'superuser';
+  const [form,     setForm]     = useState({ ...DEFAULTS });
+  const [results,  setResults]  = useState(null);
+  const [loading,  setLoading]  = useState(false);
+  const [error,    setError]    = useState('');
+  const [regOffset, setRegOffset] = useState('10');
+
+  const set = k => v => setForm(f => ({ ...f, [k]: v }));
+
+  async function runQuery() {
+    setLoading(true); setError(''); setResults(null);
+    try {
+      const params = new URLSearchParams({
+        start_date:    form.start_date,
+        end_date:      form.end_date,
+        day_filter:    form.day_filter,
+        spread_width:  form.spread_width,
+        round_strikes: String(form.round_strikes),
+      });
+      setResults(await apiFetch(`/historical/prior-close-spreads?${params}`));
+    } catch (e) {
+      setError(e.message ?? 'Query failed.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Running P&L for the selected offset (chronological), shown newest-first
+  const running = useMemo(() => {
+    if (!results?.days || !canSeePnl) return [];
+    let total = 0;
+    return results.days.map(d => {
+      const pnl = d.legs[regOffset]?.pnl;
+      if (pnl == null) return null;
+      total = Math.round((total + pnl) * 100) / 100;
+      return total;
+    });
+  }, [results, regOffset, canSeePnl]);
+
+  function exportCsv() {
+    const cols = ['Date', 'Spread', 'Edge Setup', 'Prior Close', 'Prior High', 'Prior Low', 'Open', 'High', 'Low', 'Close',
+      'Gap Pts', 'Gap %', '14d ATR', 'Gap/ATR', 'VIX'];
+    OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Short`, `${OFFSET_SHORT[o]} Long`, `${OFFSET_SHORT[o]} Result`, `${OFFSET_SHORT[o]} Touched`));
+    if (canSeePnl) OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Est Credit`, `${OFFSET_SHORT[o]} Est P&L`));
+    const rows = results.days.map(d => {
+      const r = [d.date, d.side === 'put' ? 'Put' : 'Call', d.edge ? 1 : 0, d.prior_close, d.prior_high, d.prior_low,
+        d.open, d.high, d.low, d.close, d.gap, d.gap_pct, d.atr ?? '', d.gap_atr ?? '', d.vix ?? ''];
+      OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.short, l.long, l.result, l.touched ? 1 : 0); });
+      if (canSeePnl) OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.credit ?? '', l.pnl ?? ''); });
+      return r.join(',');
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([[cols.join(','), ...rows].join('\n')], { type: 'text/csv' }));
+    a.download = `SPX_prior_close_spreads_${form.day_filter}_${form.start_date}_${form.end_date}.csv`;
+    a.click();
+  }
+
+  const s = results?.summary;
+  const width = results?.params?.spread_width ?? Number(form.spread_width);
+
+  return (
+    <div className="p-4 md:p-5">
+
+      {/* ── Header ─────────────────────────────────────────────────────── */}
+      <div className="mb-4 flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-[var(--c-text-primary)]">Prior Close Spreads</h1>
+          <p className="text-sm text-[var(--c-text-muted)]">0DTE credit spread win rates using the prior day’s close as the line in the sand</p>
+        </div>
+        <button id="pcs-run" onClick={runQuery} disabled={loading}
+          className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-bold text-[var(--c-text-primary)] transition hover:bg-violet-500 disabled:opacity-50">
+          {loading ? 'Running…' : '▶  Run Query'}
+        </button>
+      </div>
+
+      <PageGuide
+        guideKey="prior-close-spreads"
+        title="How often a credit spread placed at the prior day’s close would have expired worthless."
+        description="When SPX opens above yesterday’s close, this page tests selling a put credit spread at or below that close. When it opens below, it tests a call credit spread at or above it. Each spread is held to the close, and the page shows how often it won at three distances from the prior close."
+        steps={[
+          { text: 'Pick the date range you want to study. The page will tell you if you ask for dates outside the history it has.', targetId: 'pcs-inputs' },
+          { text: 'Choose which days to include. Gap Up days are tested with put spreads, Gap Down days with call spreads, and All Gaps includes both. Edge Setup keeps only the larger gaps that also opened beyond the prior day’s high or low, the days where the prior close has held up best.', targetId: 'pcs-filter' },
+          { text: 'Set the spread width and choose whether strikes are rounded to real 5-point SPX strikes. Rounding always moves the short strike further away from price, never closer.', targetId: 'pcs-strikes' },
+          { text: 'Click Run Query to calculate the results.', targetId: 'pcs-run' },
+          { text: 'Each card shows the win rate with the short strike at the prior close, 5 points beyond it, or 10 points beyond it. Below the win rate you can see wins, partial losses and full losses, and how often price never even traded through the short strike. Hover any card for a plain-English explanation.', targetId: 'pcs-summary' },
+          { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Export CSV downloads the full list.', targetId: 'pcs-detail' },
+          ...(canSeePnl ? [
+            { text: 'Admin: the P&L columns estimate the opening credit for the selected distance and add up the result of selling one spread every day. These are model estimates, not actual fills.', targetId: 'pcs-register' },
+          ] : []),
+        ]}
+      />
+
+      <div className="grid grid-cols-12 gap-4">
+
+        {/* ── Left: Inputs ───────────────────────────────────────────── */}
+        <div id="pcs-inputs" className="col-span-3 rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)] p-4">
+          <p className="mb-3 text-[10px] font-bold uppercase tracking-widest text-[var(--c-text-dimmed)]">Query Inputs</p>
+
+          <div className="space-y-4">
+            <div>
+              <Lbl>Date Range</Lbl>
+              <div className="space-y-1.5">
+                <div>
+                  <p className="mb-0.5 text-[9px] uppercase tracking-wider text-[var(--c-text-dimmed)]">From</p>
+                  <input type="date" value={form.start_date} onChange={e => set('start_date')(e.target.value)}
+                    style={{ colorScheme: 'dark' }} className={inputCls} />
+                </div>
+                <div>
+                  <p className="mb-0.5 text-[9px] uppercase tracking-wider text-[var(--c-text-dimmed)]">To</p>
+                  <input type="date" value={form.end_date} onChange={e => set('end_date')(e.target.value)}
+                    style={{ colorScheme: 'dark' }} className={inputCls} />
+                </div>
+              </div>
+              {results?.data_range && (
+                <p className="mt-1 text-[9px] text-[var(--c-text-faint)]">
+                  SPX history available {results.data_range.first} to {results.data_range.last}
+                </p>
+              )}
+            </div>
+
+            <div id="pcs-filter">
+              <Lbl>Days Included</Lbl>
+              <div className="grid grid-cols-2 gap-1">
+                {FILTERS.map(f => (
+                  <button key={f.v} type="button" onClick={() => set('day_filter')(f.v)}
+                    className={`rounded-lg border py-1.5 text-xs font-medium transition ${
+                      form.day_filter === f.v
+                        ? 'border-cyan-500/50 bg-cyan-500/15 text-[var(--c-cyan)]'
+                        : 'border-[var(--c-border)] bg-[var(--c-hover)] text-[var(--c-text-muted)] hover:border-white/20'
+                    }`}>
+                    {f.l}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[9px] leading-relaxed text-[var(--c-text-faint)]">{FILTER_TEXT[form.day_filter]}</p>
+            </div>
+
+            <div id="pcs-strikes" className="space-y-3">
+              <div>
+                <Lbl>Spread Width</Lbl>
+                <Seg options={[{ v: '5', l: '5 pts' }, { v: '10', l: '10 pts' }]}
+                  value={form.spread_width} onChange={set('spread_width')} />
+              </div>
+              <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-hover-faint)] p-3">
+                <Lbl>Round to Listed Strikes</Lbl>
+                <button type="button" onClick={() => set('round_strikes')(!form.round_strikes)}
+                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                    form.round_strikes ? 'bg-violet-600' : 'bg-[var(--c-hover-strong)]'
+                  }`}>
+                  <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                    form.round_strikes ? 'translate-x-5' : 'translate-x-0'
+                  }`} />
+                </button>
+                <p className="mt-2 text-[10px] leading-relaxed text-[var(--c-text-muted)]">
+                  {form.round_strikes
+                    ? 'On: short strike moves out to the next real 5-point SPX strike (puts round down, calls round up).'
+                    : 'Off: short strike is the exact prior close (± 5 or 10 pts).'}
+                </p>
+              </div>
+            </div>
+
+            {error && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-[var(--c-rose-strong)]">{error}</div>
+            )}
+
+            <button onClick={runQuery} disabled={loading}
+              className="w-full rounded-xl bg-violet-600 py-2.5 text-sm font-bold text-[var(--c-text-primary)] transition hover:bg-violet-500 disabled:opacity-50">
+              {loading ? 'Running…' : '▶  RUN QUERY'}
+            </button>
+          </div>
+        </div>
+
+        {/* ── Right: Results ──────────────────────────────────────────── */}
+        <div className="col-span-9 space-y-4">
+
+          {loading && (
+            <div className="flex h-48 items-center justify-center rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)]">
+              <div className="text-center">
+                <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-violet-500/30 border-t-violet-400" />
+                <p className="text-sm text-[var(--c-text-muted)]">Scoring spreads…</p>
+              </div>
+            </div>
+          )}
+
+          {!results && !loading && (
+            <div className="flex h-48 items-center justify-center rounded-2xl border border-dashed border-[var(--c-border)] bg-[var(--c-bg-panel)]">
+              <p className="text-sm text-[var(--c-text-faint)]">Configure inputs and click Run Query</p>
+            </div>
+          )}
+
+          {results && s && (
+            <>
+              {/* ── Summary ─────────────────────────────────────────── */}
+              <div id="pcs-summary" className="space-y-3">
+                <div className="grid grid-cols-3 gap-3">
+                  <MetricCard label="Days Analyzed" value={s.days.toLocaleString()}
+                    sub={`${results.params.start_date} → ${results.params.end_date}`}
+                    tooltip={[`${s.days} trading days matched your filter`, FILTER_TEXT[results.params.day_filter],
+                      ...(s.skipped_flat ? [`${s.skipped_flat} days opened exactly at the prior close and were skipped.`] : [])]} />
+                  <MetricCard label="Put Spread Days (Gap Up)" value={s.put_days.toLocaleString()}
+                    color="text-[var(--c-emerald)]"
+                    tooltip={['Days SPX opened ABOVE the prior close', 'A put credit spread is tested below the prior close.']} />
+                  <MetricCard label="Call Spread Days (Gap Down)" value={s.call_days.toLocaleString()}
+                    color="text-[var(--c-rose)]"
+                    tooltip={['Days SPX opened BELOW the prior close', 'A call credit spread is tested above the prior close.']} />
+                </div>
+
+                <SpreadRow title="Put Credit Spreads" subtitle="Gap-up days · short put at / below the prior close"
+                  accent="emerald" stats={s.put} side="put" canSeePnl={canSeePnl} width={width} />
+                <SpreadRow title="Call Credit Spreads" subtitle="Gap-down days · short call at / above the prior close"
+                  accent="rose" stats={s.call} side="call" canSeePnl={canSeePnl} width={width} />
+                {s.put && s.call && (
+                  <SpreadRow title="All Spreads Combined" subtitle="Puts and calls together"
+                    accent="cyan" stats={s.combined} side="both" canSeePnl={canSeePnl} width={width} />
+                )}
+              </div>
+
+              {/* ── Day detail ──────────────────────────────────────── */}
+              <div id="pcs-detail" className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--c-border)] px-4 py-3">
+                  <p className="text-xs font-semibold uppercase tracking-widest text-[var(--c-text-dimmed)]">
+                    Day Detail — {results.days.length.toLocaleString()} days
+                  </p>
+                  {canSeePnl && (
+                    <div id="pcs-register" className="flex items-center gap-1.5">
+                      <span className="text-[10px] uppercase tracking-wider text-[var(--c-text-dimmed)]">Est. P&amp;L:</span>
+                      {OFFSETS.map(o => (
+                        <button key={o} type="button" onClick={() => setRegOffset(o)}
+                          className={`rounded px-2 py-0.5 text-[10px] font-semibold transition ${
+                            regOffset === o
+                              ? 'bg-emerald-500/20 text-[var(--c-emerald-strong)]'
+                              : 'text-[var(--c-text-dimmed)] hover:text-[var(--c-text-secondary)]'
+                          }`}>
+                          {OFFSET_LABEL[o]}
+                        </button>
+                      ))}
+                      <span className="text-[10px] text-[var(--c-text-faint)]">· ${width} wide · model credit</span>
+                    </div>
+                  )}
+                  <button onClick={exportCsv}
+                    className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-xs font-medium text-[var(--c-cyan-strong)] transition hover:bg-cyan-500/20">
+                    ↓ Export CSV
+                  </button>
+                </div>
+
+                <div className="overflow-auto rounded-b-2xl" style={{ maxHeight: '600px' }}>
+                  <table className="w-full whitespace-nowrap text-xs">
+                    <thead className="sticky top-0 z-10 bg-[var(--c-bg-panel)] shadow-[0_1px_0_var(--c-border-subtle)]">
+                      <tr className="text-[9px] uppercase tracking-widest text-[var(--c-text-faint)]">
+                        <th colSpan={8} />
+                        {OFFSETS.map(o => (
+                          <th key={o} colSpan={3} className="border-l border-[var(--c-border-subtle)] px-2 pt-2 text-center text-[var(--c-text-dimmed)]">
+                            {OFFSET_LABEL[o]}
+                          </th>
+                        ))}
+                        {canSeePnl && <th colSpan={3} className="border-l border-[var(--c-border-subtle)] px-2 pt-2 text-center text-[var(--c-violet-strong)]/80">Est. ({OFFSET_SHORT[regOffset]})</th>}
+                      </tr>
+                      <tr className="border-b border-[var(--c-border-subtle)] text-[10px] uppercase tracking-widest text-[var(--c-text-faint)]">
+                        <th className="px-3 py-2 text-left">Date</th>
+                        <th className="px-2 py-2 text-left">Spread</th>
+                        <th className="px-2 py-2 text-right">Gap</th>
+                        <th className="px-2 py-2 text-right">Prior Close</th>
+                        <th className="px-2 py-2 text-right">Open</th>
+                        <th className="px-2 py-2 text-right">High</th>
+                        <th className="px-2 py-2 text-right">Low</th>
+                        <th className="px-2 py-2 text-right">Close</th>
+                        {OFFSETS.map(o => [
+                          <th key={`${o}s`} className="border-l border-[var(--c-border-subtle)] px-2 py-2 text-right">Short</th>,
+                          <th key={`${o}l`} className="px-2 py-2 text-right">Long</th>,
+                          <th key={`${o}r`} className="px-2 py-2 text-center">Result</th>,
+                        ])}
+                        {canSeePnl && [
+                          <th key="cr" className="border-l border-[var(--c-border-subtle)] px-2 py-2 text-right">Credit</th>,
+                          <th key="pl" className="px-2 py-2 text-right">P&amp;L</th>,
+                          <th key="run" className="px-2 py-2 text-right">Running</th>,
+                        ]}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...results.days].reverse().map((d, i) => {
+                        const chrono = results.days.length - 1 - i;
+                        const reg = d.legs[regOffset];
+                        const run = running[chrono];
+                        return (
+                          <tr key={d.date} className="border-b border-white/[0.04] transition-colors hover:bg-white/[0.02]">
+                            <td className="px-3 py-1.5 font-mono text-[var(--c-text-secondary)]">
+                              {d.date}
+                              {d.edge && results.params.day_filter !== 'edge' && (
+                                <span title="Edge setup day" className="ml-1 rounded bg-violet-500/20 px-1 text-[8px] font-bold text-[var(--c-violet-strong)]">EDGE</span>
+                              )}
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                d.side === 'put' ? 'bg-emerald-500/15 text-[var(--c-emerald)]' : 'bg-rose-500/15 text-[var(--c-rose)]'
+                              }`}>{d.side === 'put' ? 'PUT' : 'CALL'}</span>
+                            </td>
+                            <td className={`px-2 py-1.5 text-right font-mono ${d.gap > 0 ? 'text-[var(--c-emerald)]' : 'text-[var(--c-rose)]'}`}
+                              title={d.gap_atr != null ? `${d.gap_pct}% · ${d.gap_atr}× the 14-day average range` : `${d.gap_pct}%`}>
+                              {d.gap > 0 ? '+' : ''}{d.gap.toFixed(1)}
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono font-semibold text-[var(--c-text-primary)]">{d.prior_close}</td>
+                            <td className="px-2 py-1.5 text-right font-mono text-[var(--c-text-muted)]">{d.open}</td>
+                            <td className="px-2 py-1.5 text-right font-mono text-[var(--c-text-secondary)]">{d.high}</td>
+                            <td className="px-2 py-1.5 text-right font-mono text-[var(--c-text-secondary)]">{d.low}</td>
+                            <td className="px-2 py-1.5 text-right font-mono font-semibold text-[var(--c-text-primary)]">{d.close}</td>
+                            {OFFSETS.map(o => {
+                              const l = d.legs[o];
+                              const b = RESULT_BADGE[l.result];
+                              return [
+                                <td key={`${o}s`} className="border-l border-[var(--c-border-subtle)] px-2 py-1.5 text-right font-mono text-[var(--c-text-secondary)]">{l.short}</td>,
+                                <td key={`${o}l`} className="px-2 py-1.5 text-right font-mono text-[var(--c-text-dimmed)]">{l.long}</td>,
+                                <td key={`${o}r`} className="px-2 py-1.5 text-center">
+                                  <span title={l.touched ? 'Price traded through the short strike during the day' : 'Price never reached the short strike'}
+                                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${b.cls}`}>
+                                    {b.label}{l.touched && l.result === 'win' ? '*' : ''}
+                                  </span>
+                                </td>,
+                              ];
+                            })}
+                            {canSeePnl && [
+                              <td key="cr" className="border-l border-[var(--c-border-subtle)] px-2 py-1.5 text-right font-mono text-[var(--c-text-muted)]">
+                                {reg.credit != null ? `$${reg.credit.toFixed(2)}` : '—'}
+                              </td>,
+                              <td key="pl" className={`px-2 py-1.5 text-right font-mono font-semibold ${
+                                reg.pnl == null ? 'text-[var(--c-text-faint)]' : reg.pnl >= 0 ? 'text-[var(--c-emerald)]' : 'text-[var(--c-rose)]'}`}>
+                                {money(reg.pnl)}
+                              </td>,
+                              <td key="run" className={`px-2 py-1.5 text-right font-mono font-bold ${
+                                run == null ? 'text-[var(--c-text-faint)]' : run >= 0 ? 'text-[var(--c-emerald-strong)]' : 'text-[var(--c-rose-strong)]'}`}>
+                                {money(run)}
+                              </td>,
+                            ]}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="border-t border-[var(--c-border)] px-4 py-2 text-[9px] text-[var(--c-text-faint)]">
+                  WIN* = expired worthless but price traded through the short strike at some point during the day.
+                  Strikes are measured from the prior day’s close; puts on gap-up days, calls on gap-down days, held to the close.
+                  {canSeePnl && ' Est. credit: Black-Scholes at the open, 0DTE, VIX open as volatility — model estimate, not actual fills.'}
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
