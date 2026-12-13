@@ -30,12 +30,23 @@ function threeYearsAgo() {
   return d.toISOString().slice(0, 10);
 }
 
+const ENTRY_RULES = [
+  { v: '0',    l: 'At Open' },
+  { v: '1.00', l: '≥ $1.00' },
+  { v: '1.25', l: '≥ $1.25' },
+  { v: '1.50', l: '≥ $1.50' },
+];
+const entryText = mc => (Number(mc) > 0
+  ? `Sell only once the spread is worth at least $${Number(mc).toFixed(2)}, any time up to 10:30 AM ET. If it never gets there, skip the day.`
+  : 'Sell at the open (average price 9:31–9:35 ET) every day.');
+
 const DEFAULTS = {
   start_date:    threeYearsAgo(),
   end_date:      new Date().toISOString().slice(0, 10),
   day_filter:    'edge',
   spread_width:  '5',
   round_strikes: true,
+  min_credit:    '1.00',
 };
 
 // ── Small UI pieces (same look as Historical Performance) ───────────────────
@@ -117,7 +128,7 @@ function SpreadRow({ title, subtitle, accent, stats, side, canSeePnl, width }) {
               label={OFFSET_LABEL[o]}
               value={`${s.win_pct}%`}
               color={winColor(s.win_pct)}
-              sub={`${s.wins} W · ${s.partials} P · ${s.losses} L  of ${s.days}`}
+              sub={`${s.wins} W · ${s.partials} P · ${s.losses} L  of ${s.days}${s.skipped ? ` · ${s.skipped} skipped` : ''}`}
               sub2={canSeePnl && s.total_pnl != null
                 ? `Never touched ${s.untouched_pct}% · P&L ${money(s.total_pnl)}`
                 : `Never touched ${s.untouched_pct}%`}
@@ -372,7 +383,7 @@ function SpreadValuePanel({ date, width, defaultOffset, kind }) {
   );
 }
 
-function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, collapsed, setCollapsed }) {
+function TodaySetup({ width, roundStrikes, minCredit, isAdmin, checkDate, setCheckDate, collapsed, setCollapsed }) {
   const [t, setT]     = useState(null);
   const [err, setErr] = useState('');
   const toggle = () => setCollapsed(!collapsed);
@@ -381,7 +392,7 @@ function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, col
     let alive = true, timer;
     async function load() {
       try {
-        const p = new URLSearchParams({ spread_width: width, round_strikes: String(roundStrikes) });
+        const p = new URLSearchParams({ spread_width: width, round_strikes: String(roundStrikes), min_credit: minCredit });
         if (checkDate) p.set('as_of', checkDate);
         if (alive) setT(prev => (prev && (prev.requested_date ?? '') !== checkDate ? null : prev));
         const r = await apiFetch(`/historical/prior-close-spreads/today?${p}`);
@@ -395,7 +406,7 @@ function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, col
     }
     load();
     return () => { alive = false; clearTimeout(timer); };
-  }, [width, roundStrikes, checkDate]);
+  }, [width, roundStrikes, minCredit, checkDate]);
 
   // Admin-only date picker to re-check past days
   // Date picker is admin-only; Back to Today shows for everyone (Day Detail links set a date too)
@@ -500,9 +511,16 @@ function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, col
                   <span className="text-[var(--c-text-dimmed)]"> · {best === '0' ? 'at' : `${best} pts ${isPut ? 'below' : 'above'}`} the prior close · 0DTE · hold to close</span>
                 </p>
               )}
+              {Number(t.min_credit) > 0 && (
+                <p className="mt-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/[0.06] px-2 py-1 text-[11px] text-[var(--c-text-secondary)]">
+                  <span className="font-semibold text-[var(--c-cyan)]">Entry:</span> {entryText(t.min_credit)}
+                </p>
+              )}
               {hist && (
                 <p className="mt-1 text-[11px] text-[var(--c-text-muted)]">
-                  This spread won on {hist[best].wins} of {hist[best].days} Edge Setup {kind.toLowerCase()} days in the 3 years before this day ({hist[best].win_pct}%).
+                  {Number(t.min_credit) > 0
+                    ? <>With this entry rule, this spread won {hist[best].wins} of {hist[best].days} trades on past Edge Setup {kind.toLowerCase()} days ({hist[best].win_pct}%); {hist[best].skipped} days never reached the credit and were skipped.</>
+                    : <>This spread won on {hist[best].wins} of {hist[best].days} Edge Setup {kind.toLowerCase()} days in the 3 years before this day ({hist[best].win_pct}%).</>}
                 </p>
               )}
             </div>
@@ -548,7 +566,8 @@ function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, col
                   <th className="py-1 text-left">Distance</th>
                   <th className="py-1 text-right">Short</th>
                   <th className="py-1 text-right">Long</th>
-                  <th className="py-1 text-right">3-Yr Edge Win Rate</th>
+                  <th className="py-1 text-right">{Number(t.min_credit) > 0 ? 'Win Rate (trades taken)' : '3-Yr Edge Win Rate'}</th>
+                  {Number(t.min_credit) > 0 && <th className="py-1 text-center">Entry</th>}
                   <th className="py-1 text-center">{closed ? 'Result' : 'Right Now'}</th>
                 </tr>
               </thead>
@@ -569,6 +588,15 @@ function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, col
                         title={h ? `${h.wins} wins, ${h.partials} partial, ${h.losses} losses on ${h.days} Edge Setup ${kind.toLowerCase()} days` : ''}>
                         {h ? `${h.win_pct}%` : '—'}
                       </td>
+                      {Number(t.min_credit) > 0 && (
+                        <td className="py-1.5 text-center text-[10px]">
+                          {l.entered === true
+                            ? <span className="text-[var(--c-emerald)]" title={`Spread reached the credit at ${l.entry_time} ET`}>✓ {fmtTime(l.entry_time)}{l.credit != null ? ` · $${l.credit.toFixed(2)}` : ''}</span>
+                            : l.entered === false
+                              ? <span className="text-[var(--c-text-faint)]" title="Never reached the credit by 10:30 AM ET — no trade">Skipped</span>
+                              : <span className="text-[var(--c-text-faint)]" title={t.is_live ? 'Option prices are saved after the close (4:45 PM ET)' : 'No recorded option prices for this day'}>{t.is_live ? 'Check by 10:30' : '—'}</span>}
+                        </td>
+                      )}
                       <td className="py-1.5 text-center">
                         <span title={l.touched ? 'Price has traded through the short strike today' : 'Price has not reached the short strike'}
                           className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${b.cls}`}>
@@ -600,7 +628,7 @@ function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, col
 
 const CONTRACTS = [1, 2, 5, 10];
 
-function PnlSummary({ pnl, width, filterText }) {
+function PnlSummary({ pnl, width, filterText, minCredit = 0 }) {
   const offs = OFFSETS.filter(o => pnl[o]);
   const [off, setOff] = useState(offs.includes('10') ? '10' : offs[0]);
   const [qty, setQty] = useState(1);
@@ -678,9 +706,12 @@ function PnlSummary({ pnl, width, filterText }) {
       </table>
 
       <p className="px-4 py-2 text-[9px] leading-relaxed text-[var(--c-text-faint)]">
-        Sells {qty} {width}-pt spread{qty > 1 ? 's' : ''} at the open on each day included ({filterText.charAt(0).toLowerCase() + filterText.slice(1)}) and holds to the close.
+        {minCredit > 0
+          ? <>Sells {qty} {width}-pt spread{qty > 1 ? 's' : ''} the first time the spread is worth at least ${minCredit.toFixed(2)} before 10:30 AM ET, on each day included ({filterText.charAt(0).toLowerCase() + filterText.slice(1)}), and holds to the close. {p.skipped} day{p.skipped === 1 ? '' : 's'} never reached the credit and were skipped{p.no_data ? `; ${p.no_data} earlier day${p.no_data === 1 ? '' : 's'} have no recorded option prices and are left out` : ''}. </>
+          : <>Sells {qty} {width}-pt spread{qty > 1 ? 's' : ''} at the open on each day included ({filterText.charAt(0).toLowerCase() + filterText.slice(1)}) and holds to the close. </>}
         Weeks and months only count periods with at least one trade.{' '}
-        {p.market_days > 0 && `Credits use actual traded prices from the first five minutes (9:31–9:35 ET) for ${p.market_days} day${p.market_days === 1 ? '' : 's'}${p.first_market_date ? ` from ${p.first_market_date} on` : ''}. `}
+        {p.market_days > 0 && minCredit <= 0 && `Credits use actual traded prices from the first five minutes (9:31–9:35 ET) for ${p.market_days} day${p.market_days === 1 ? '' : 's'}${p.first_market_date ? ` from ${p.first_market_date} on` : ''}. `}
+        {p.market_days > 0 && minCredit > 0 && 'Credits are the actual traded spread price at the minute it reached the target. '}
         {p.model_days > 0 && `${p.model_days} earlier day${p.model_days === 1 ? '' : 's'} use a pricing-model estimate instead, which tends to run high. `}
         Commissions and fees are not included.
       </p>
@@ -719,6 +750,7 @@ export default function PriorCloseSpreads() {
         day_filter:    form.day_filter,
         spread_width:  form.spread_width,
         round_strikes: String(form.round_strikes),
+        min_credit:    form.min_credit,
       });
       setResults(await apiFetch(`/historical/prior-close-spreads?${params}`));
     } catch (e) {
@@ -743,12 +775,12 @@ export default function PriorCloseSpreads() {
   function exportCsv() {
     const cols = ['Date', 'Spread', 'Edge Setup', 'Prior Close', 'Prior High', 'Prior Low', 'Open', 'High', 'Low', 'Close',
       'Gap Pts', 'Gap %', '14d ATR', 'Gap/ATR', 'VIX'];
-    OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Short`, `${OFFSET_SHORT[o]} Long`, `${OFFSET_SHORT[o]} Result`, `${OFFSET_SHORT[o]} Touched`));
+    OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Short`, `${OFFSET_SHORT[o]} Long`, `${OFFSET_SHORT[o]} Result`, `${OFFSET_SHORT[o]} Touched`, `${OFFSET_SHORT[o]} Traded`, `${OFFSET_SHORT[o]} Entry Time`));
     if (canSeePnl) OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Credit`, `${OFFSET_SHORT[o]} P&L`, `${OFFSET_SHORT[o]} Price Source`, `${OFFSET_SHORT[o]} Model Credit`));
     const rows = results.days.map(d => {
       const r = [d.date, d.side === 'put' ? 'Put' : 'Call', d.edge ? 1 : 0, d.prior_close, d.prior_high, d.prior_low,
         d.open, d.high, d.low, d.close, d.gap, d.gap_pct, d.atr ?? '', d.gap_atr ?? '', d.vix ?? ''];
-      OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.short, l.long, l.result, l.touched ? 1 : 0); });
+      OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.short, l.long, l.result, l.touched ? 1 : 0, l.entered === true ? 'Yes' : l.entered === false ? 'Skipped' : 'No data', l.entry_time ?? ''); });
       if (canSeePnl) OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.credit ?? '', l.pnl ?? '', l.basis === 'market' ? 'Actual' : l.basis === 'model' ? 'Model' : '', l.model_credit ?? (l.basis === 'model' ? l.credit : '') ?? ''); });
       return r.join(',');
     });
@@ -776,7 +808,7 @@ export default function PriorCloseSpreads() {
         </button>
       </div>
 
-      <TodaySetup width={form.spread_width} roundStrikes={form.round_strikes} isAdmin={canSeePnl}
+      <TodaySetup width={form.spread_width} roundStrikes={form.round_strikes} minCredit={form.min_credit} isAdmin={canSeePnl}
         checkDate={checkDate} setCheckDate={setCheckDate}
         collapsed={setupCollapsed} setCollapsed={setSetupCollapsed} />
 
@@ -789,6 +821,7 @@ export default function PriorCloseSpreads() {
           { text: 'Pick the date range you want to study. The page will tell you if you ask for dates outside the history it has.', targetId: 'pcs-inputs' },
           { text: 'Choose which days to include. Gap Up days are tested with put spreads, Gap Down days with call spreads, and All Gaps includes both. Edge Setup keeps only the larger gaps that also opened beyond the prior day’s high or low, the days where the prior close has held up best.', targetId: 'pcs-filter' },
           { text: 'Set the spread width and choose whether strikes are rounded to real 5-point SPX strikes. Rounding always moves the short strike further away from price, never closer.', targetId: 'pcs-strikes' },
+          { text: 'Choose the entry rule. At Open sells every day at the opening price. The credit rules ($1.00, $1.25 or $1.50) only sell once the spread is worth that much before 10:30 AM ET and skip the day if it never gets there, which tested better than selling at the open. Credit rules can only be tested from Dec 2024 on, where option prices are recorded.', targetId: 'pcs-entry' },
           { text: 'Click Run Query to calculate the results.', targetId: 'pcs-run' },
           { text: 'Each card shows the win rate with the short strike at the prior close, 5 points beyond it, or 10 points beyond it. Below the win rate you can see wins, partial losses and full losses, and how often price never even traded through the short strike. Hover any card for a plain-English explanation.', targetId: 'pcs-summary' },
           { text: 'Summary shows the average win and loss per trading day, week and month if you sold the spread at the open on every day included and held it to the close. Pick the strike distance and the number of contracts (1, 2, 5 or 10) to see the dollars change. Recent days use actual traded prices; older days use an estimate that tends to run high.', targetId: 'pcs-pnl' },
@@ -844,6 +877,26 @@ export default function PriorCloseSpreads() {
                 ))}
               </div>
               <p className="mt-1.5 text-[9px] leading-relaxed text-[var(--c-text-faint)]">{FILTER_TEXT[form.day_filter]}</p>
+            </div>
+
+            <div id="pcs-entry">
+              <Lbl>Entry Rule · credit by 10:30 AM</Lbl>
+              <div className="grid grid-cols-2 gap-1">
+                {ENTRY_RULES.map(r => (
+                  <button key={r.v} type="button" onClick={() => set('min_credit')(r.v)}
+                    className={`rounded-lg border py-1.5 text-xs font-medium transition ${
+                      form.min_credit === r.v
+                        ? 'border-cyan-500/50 bg-cyan-500/15 text-[var(--c-cyan)]'
+                        : 'border-[var(--c-border)] bg-[var(--c-hover)] text-[var(--c-text-muted)] hover:border-white/20'
+                    }`}>
+                    {r.l}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[9px] leading-relaxed text-[var(--c-text-faint)]">
+                {entryText(form.min_credit)}
+                {Number(form.min_credit) > 0 && ' Needs recorded option prices, so only days from Dec 2024 on can be tested.'}
+              </p>
             </div>
 
             <div id="pcs-strikes" className="space-y-3">
@@ -928,7 +981,7 @@ export default function PriorCloseSpreads() {
 
               {/* ── P&L summary (everyone) ──────────────────────────── */}
               {s.pnl && Object.keys(s.pnl).length > 0 && (
-                <PnlSummary pnl={s.pnl} width={width} filterText={FILTER_TEXT[results.params.day_filter]} />
+                <PnlSummary pnl={s.pnl} width={width} filterText={FILTER_TEXT[results.params.day_filter]} minCredit={Number(results.params.min_credit ?? 0)} />
               )}
 
               {/* ── Day detail ──────────────────────────────────────── */}
@@ -1025,14 +1078,18 @@ export default function PriorCloseSpreads() {
                             <td className="px-2 py-1.5 text-right font-mono font-semibold text-[var(--c-text-primary)]">{d.close}</td>
                             {OFFSETS.map(o => {
                               const l = d.legs[o];
-                              const b = RESULT_BADGE[l.result];
+                              const b = l.entered === false ? { cls: 'bg-white/[0.04] text-[var(--c-text-faint)]', label: 'SKIP' }
+                                : l.entered == null ? { cls: 'bg-white/[0.04] text-[var(--c-text-faint)]', label: 'N/A' }
+                                : RESULT_BADGE[l.result];
                               return [
                                 <td key={`${o}s`} className="border-l border-[var(--c-border-subtle)] px-2 py-1.5 text-right font-mono text-[var(--c-text-secondary)]">{l.short}</td>,
                                 <td key={`${o}l`} className="px-2 py-1.5 text-right font-mono text-[var(--c-text-dimmed)]">{l.long}</td>,
                                 <td key={`${o}r`} className="px-2 py-1.5 text-center">
-                                  <span title={l.touched ? 'Price traded through the short strike during the day' : 'Price never reached the short strike'}
+                                  <span title={l.entered === false ? 'Skipped: the spread never reached the entry credit by 10:30 AM ET'
+                                      : l.entered == null ? 'No recorded option prices for this day, so the entry rule can’t be checked'
+                                      : `${l.entry_time ? `Entered ${l.entry_time} ET. ` : ''}${l.touched ? 'Price traded through the short strike during the day' : 'Price never reached the short strike'}`}
                                     className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${b.cls}`}>
-                                    {b.label}{l.touched && l.result === 'win' ? '*' : ''}
+                                    {b.label}{l.entered && l.touched && l.result === 'win' ? '*' : ''}
                                   </span>
                                 </td>,
                               ];
