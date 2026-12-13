@@ -309,12 +309,10 @@ function SpreadValuePanel({ date, width, defaultOffset, kind }) {
   );
 }
 
-function TodaySetup({ width, roundStrikes, isAdmin }) {
+function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, collapsed, setCollapsed }) {
   const [t, setT]     = useState(null);
   const [err, setErr] = useState('');
-  const [checkDate, setCheckDate] = useState('');   // admin: '' = today / live
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('pcs-today-collapsed') === '1');
-  const toggle = () => setCollapsed(c => { localStorage.setItem('pcs-today-collapsed', c ? '0' : '1'); return !c; });
+  const toggle = () => setCollapsed(!collapsed);
 
   useEffect(() => {
     let alive = true, timer;
@@ -322,6 +320,7 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
       try {
         const p = new URLSearchParams({ spread_width: width, round_strikes: String(roundStrikes) });
         if (checkDate) p.set('as_of', checkDate);
+        if (alive) setT(prev => (prev && (prev.requested_date ?? '') !== checkDate ? null : prev));
         const r = await apiFetch(`/historical/prior-close-spreads/today?${p}`);
         if (!alive) return;
         setT(r); setErr('');
@@ -336,13 +335,16 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
   }, [width, roundStrikes, checkDate]);
 
   // Admin-only date picker to re-check past days
-  const picker = isAdmin && (
+  // Date picker is admin-only; Back to Today shows for everyone (Day Detail links set a date too)
+  const picker = (isAdmin || checkDate) && (
     <div className="ml-auto flex items-center gap-1.5">
-      <span className="text-[9px] font-semibold uppercase tracking-wider text-[var(--c-text-dimmed)]">Check date</span>
-      <input type="date" value={checkDate} max={new Date().toISOString().slice(0, 10)}
-        onChange={e => { setT(null); setCheckDate(e.target.value); }}
-        style={{ colorScheme: 'dark' }}
-        className="rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-page)] px-2 py-0.5 text-xs text-[var(--c-text-primary)] outline-none focus:border-cyan-500/50" />
+      {isAdmin && <>
+        <span className="text-[9px] font-semibold uppercase tracking-wider text-[var(--c-text-dimmed)]">Check date</span>
+        <input type="date" value={checkDate} max={new Date().toISOString().slice(0, 10)}
+          onChange={e => { setT(null); setCheckDate(e.target.value); }}
+          style={{ colorScheme: 'dark' }}
+          className="rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-page)] px-2 py-0.5 text-xs text-[var(--c-text-primary)] outline-none focus:border-cyan-500/50" />
+      </>}
       {checkDate && (
         <button type="button" onClick={() => { setT(null); setCheckDate(''); }}
           className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--c-cyan-strong)] hover:bg-cyan-500/20">
@@ -384,7 +386,22 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
           <span className={`inline-block text-[10px] text-[var(--c-text-dimmed)] transition-transform duration-150 ${collapsed ? '' : 'rotate-90'}`}>▶</span>
           <span className="text-[10px] font-bold uppercase tracking-widest text-[var(--c-text-dimmed)]">{heading}</span>
         </button>
-        <p className="text-xs font-semibold text-[var(--c-text-primary)]">{fmtDay(t.session_date)}</p>
+        {/* One trading day back / forward. Forward past the last completed day returns to the live view. */}
+        <div className="flex items-center gap-1">
+          <button type="button" title={`Previous trading day (${fmtDay(t.prior_date)})`}
+            onClick={() => { setT(null); setCheckDate(t.prior_date); }}
+            className="rounded-md border border-[var(--c-border)] bg-[var(--c-hover)] px-1.5 text-xs leading-5 text-[var(--c-text-secondary)] hover:border-cyan-500/40 hover:text-[var(--c-cyan)]">
+            ◀
+          </button>
+          <p className="text-xs font-semibold text-[var(--c-text-primary)]">{fmtDay(t.session_date)}</p>
+          <button type="button" disabled={!checkDate}
+            title={!checkDate ? 'Already showing the latest day'
+              : t.next_date && t.next_date < t.today ? `Next trading day (${fmtDay(t.next_date)})` : 'Back to today'}
+            onClick={() => { setT(null); setCheckDate(t.next_date && t.next_date < t.today ? t.next_date : ''); }}
+            className="rounded-md border border-[var(--c-border)] bg-[var(--c-hover)] px-1.5 text-xs leading-5 text-[var(--c-text-secondary)] hover:border-cyan-500/40 hover:text-[var(--c-cyan)] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:border-[var(--c-border)] disabled:hover:text-[var(--c-text-secondary)]">
+            ▶
+          </button>
+        </div>
         {t.is_live && (
           <span className="flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-[var(--c-emerald-strong)]">
             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />LIVE
@@ -521,6 +538,15 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
 export default function PriorCloseSpreads() {
   const { role }   = useAuth();
   const canSeePnl  = role === 'admin' || role === 'superuser';
+  // Top "Today's Setup" card state lives here so Day Detail rows can open it on a date
+  const [checkDate, setCheckDate] = useState('');
+  const [setupCollapsed, setSetupCollapsedRaw] = useState(() => localStorage.getItem('pcs-today-collapsed') === '1');
+  const setSetupCollapsed = v => { localStorage.setItem('pcs-today-collapsed', v ? '1' : '0'); setSetupCollapsedRaw(v); };
+  function openSetup(date) {
+    setCheckDate(date);
+    setSetupCollapsed(false);
+    document.getElementById('pcs-today')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   const [form,     setForm]     = useState({ ...DEFAULTS });
   const [results,  setResults]  = useState(null);
   const [loading,  setLoading]  = useState(false);
@@ -595,20 +621,22 @@ export default function PriorCloseSpreads() {
         </button>
       </div>
 
-      <TodaySetup width={form.spread_width} roundStrikes={form.round_strikes} isAdmin={canSeePnl} />
+      <TodaySetup width={form.spread_width} roundStrikes={form.round_strikes} isAdmin={canSeePnl}
+        checkDate={checkDate} setCheckDate={setCheckDate}
+        collapsed={setupCollapsed} setCollapsed={setSetupCollapsed} />
 
       <PageGuide
         guideKey="prior-close-spreads"
         title="How often a credit spread placed at the prior day’s close would have expired worthless."
         description="When SPX opens above yesterday’s close, this page tests selling a put credit spread at or below that close. When it opens below, it tests a call credit spread at or above it. Each spread is held to the close, and the page shows how often it won at three distances from the prior close."
         steps={[
-          { text: 'The box at the top checks today against the Edge Setup rules once SPX opens at 9:30 AM ET. On an Edge Setup day it suggests the credit spread to sell, with the strikes and how often that spread has won on past Edge Setup days. On weekends, holidays and before the open it shows the last trading day.', targetId: 'pcs-today' },
+          { text: 'The box at the top checks today against the Edge Setup rules once SPX opens at 9:30 AM ET. On an Edge Setup day it suggests the credit spread to sell, with the strikes and how often that spread has won on past Edge Setup days. On weekends, holidays and before the open it shows the last trading day. Use the ◀ and ▶ arrows beside the date to step back or forward one trading day at a time.', targetId: 'pcs-today' },
           { text: 'Pick the date range you want to study. The page will tell you if you ask for dates outside the history it has.', targetId: 'pcs-inputs' },
           { text: 'Choose which days to include. Gap Up days are tested with put spreads, Gap Down days with call spreads, and All Gaps includes both. Edge Setup keeps only the larger gaps that also opened beyond the prior day’s high or low, the days where the prior close has held up best.', targetId: 'pcs-filter' },
           { text: 'Set the spread width and choose whether strikes are rounded to real 5-point SPX strikes. Rounding always moves the short strike further away from price, never closer.', targetId: 'pcs-strikes' },
           { text: 'Click Run Query to calculate the results.', targetId: 'pcs-run' },
           { text: 'Each card shows the win rate with the short strike at the prior close, 5 points beyond it, or 10 points beyond it. Below the win rate you can see wins, partial losses and full losses, and how often price never even traded through the short strike. Hover any card for a plain-English explanation.', targetId: 'pcs-summary' },
-          { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Export CSV downloads the full list.', targetId: 'pcs-detail' },
+          { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Click any date to open that day in the Edge Setup box at the top of the page. Export CSV downloads the full list.', targetId: 'pcs-detail' },
           ...(canSeePnl ? [
             { text: 'Admin: use Check Date in the top box to see whether any past day was an Edge Setup, which spread it suggested, and how each strike finished. Click Back to Today to return to the live view.', targetId: 'pcs-today' },
             { text: 'Admin: pick a date with Check Date to see Spread Value Through the Day, which charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
@@ -811,7 +839,11 @@ export default function PriorCloseSpreads() {
                         return (
                           <tr key={d.date} className="border-b border-white/[0.04] transition-colors hover:bg-white/[0.02]">
                             <td className="px-3 py-1.5 font-mono text-[var(--c-text-secondary)]">
-                              {d.date}
+                              <button type="button" onClick={() => openSetup(d.date)}
+                                title="Open this day in the Edge Setup box at the top of the page"
+                                className="underline decoration-dotted underline-offset-2 hover:text-[var(--c-cyan)]">
+                                {d.date}
+                              </button>
                               {d.edge && results.params.day_filter !== 'edge' && (
                                 <span title={`Edge Setup day — both conditions were met at the open:\n1. The gap was at least ¼ of the 14-day average daily range (this day: ${d.gap_atr}×).\n2. SPX opened ${d.side === 'put' ? 'above the prior day’s high' : 'below the prior day’s low'}.`} className="ml-1 rounded bg-violet-500/20 px-1 text-[8px] font-bold text-[var(--c-violet-strong)]">EDGE</span>
                               )}
