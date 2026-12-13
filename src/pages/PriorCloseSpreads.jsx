@@ -509,7 +509,7 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
           )}
         </div>
       </div>}
-      {!collapsed && isAdmin && t.side && !t.is_live && (
+      {!collapsed && isAdmin && checkDate && t.side && !t.is_live && (
         <SpreadValuePanel date={t.session_date} width={width} defaultOffset={best} kind={kind} />
       )}
     </div>
@@ -611,7 +611,7 @@ export default function PriorCloseSpreads() {
           { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Export CSV downloads the full list.', targetId: 'pcs-detail' },
           ...(canSeePnl ? [
             { text: 'Admin: use Check Date in the top box to see whether any past day was an Edge Setup, which spread it suggested, and how each strike finished. Click Back to Today to return to the live view.', targetId: 'pcs-today' },
-            { text: 'Admin: after the close, Spread Value Through the Day charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
+            { text: 'Admin: pick a date with Check Date to see Spread Value Through the Day, which charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
             { text: 'Admin: the P&L columns estimate the opening credit for the selected distance and add up the result of selling one spread every day. These are model estimates, not actual fills.', targetId: 'pcs-register' },
           ] : []),
         ]}
