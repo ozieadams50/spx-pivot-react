@@ -159,30 +159,51 @@ const LIVE_STATUS = {
   loss:    { cls: 'bg-rose-500/20 text-[var(--c-rose-strong)]',       label: 'PAST LONG STRIKE' },
 };
 
-function TodaySetup({ width, roundStrikes }) {
+function TodaySetup({ width, roundStrikes, isAdmin }) {
   const [t, setT]     = useState(null);
   const [err, setErr] = useState('');
+  const [checkDate, setCheckDate] = useState('');   // admin: '' = today / live
 
   useEffect(() => {
     let alive = true, timer;
     async function load() {
       try {
         const p = new URLSearchParams({ spread_width: width, round_strikes: String(roundStrikes) });
+        if (checkDate) p.set('as_of', checkDate);
         const r = await apiFetch(`/historical/prior-close-spreads/today?${p}`);
         if (!alive) return;
         setT(r); setErr('');
         // Refresh every minute while the session is live or about to open
-        if (r.is_live || r.awaiting_open) timer = setTimeout(load, 60_000);
+        if (!checkDate && (r.is_live || r.awaiting_open)) timer = setTimeout(load, 60_000);
       } catch (e) {
         if (alive) setErr(e.message ?? 'Could not load today’s setup.');
       }
     }
     load();
     return () => { alive = false; clearTimeout(timer); };
-  }, [width, roundStrikes]);
+  }, [width, roundStrikes, checkDate]);
+
+  // Admin-only date picker to re-check past days
+  const picker = isAdmin && (
+    <div className="ml-auto flex items-center gap-1.5">
+      <span className="text-[9px] font-semibold uppercase tracking-wider text-[var(--c-text-dimmed)]">Check date</span>
+      <input type="date" value={checkDate} max={new Date().toISOString().slice(0, 10)}
+        onChange={e => { setT(null); setCheckDate(e.target.value); }}
+        style={{ colorScheme: 'dark' }}
+        className="rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-page)] px-2 py-0.5 text-xs text-[var(--c-text-primary)] outline-none focus:border-cyan-500/50" />
+      {checkDate && (
+        <button type="button" onClick={() => { setT(null); setCheckDate(''); }}
+          className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--c-cyan-strong)] hover:bg-cyan-500/20">
+          Back to Today
+        </button>
+      )}
+    </div>
+  );
 
   if (err) return (
-    <div className="mb-4 rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)] px-4 py-3 text-xs text-[var(--c-text-faint)]">{err}</div>
+    <div className="mb-4 flex items-center rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)] px-4 py-3 text-xs text-[var(--c-text-faint)]">
+      {err}{picker}
+    </div>
   );
   if (!t) return (
     <div className="mb-4 h-24 animate-pulse rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)]" />
@@ -196,7 +217,8 @@ function TodaySetup({ width, roundStrikes }) {
   const rec    = t.legs?.[best];
   const closed = !t.is_live;
 
-  const heading = t.is_today ? (t.is_live ? 'Today’s Setup' : 'Today’s Setup · Closed') : 'Last Trading Day';
+  const heading = t.requested_date ? 'Checking Past Day'
+    : t.is_today ? (t.is_live ? 'Today’s Setup' : 'Today’s Setup · Closed') : 'Last Trading Day';
 
   return (
     <div id="pcs-today" className={`mb-4 rounded-2xl border p-4 ${
@@ -215,6 +237,10 @@ function TodaySetup({ width, roundStrikes }) {
         {t.awaiting_open && (
           <span className="text-[10px] text-[var(--c-text-faint)]">Today’s setup will be checked at the 9:30 AM ET open.</span>
         )}
+        {t.requested_date && t.requested_date !== t.session_date && (
+          <span className="text-[10px] text-[var(--c-amber)]">No session on {fmtDay(t.requested_date)}, so this shows the trading day before it.</span>
+        )}
+        {picker}
       </div>
 
       <div className="grid grid-cols-12 gap-4">
@@ -235,7 +261,7 @@ function TodaySetup({ width, roundStrikes }) {
               )}
               {hist && (
                 <p className="mt-1 text-[11px] text-[var(--c-text-muted)]">
-                  This spread won on {hist[best].wins} of {hist[best].days} Edge Setup {kind.toLowerCase()} days over the last 3 years ({hist[best].win_pct}%).
+                  This spread won on {hist[best].wins} of {hist[best].days} Edge Setup {kind.toLowerCase()} days in the 3 years before this day ({hist[best].win_pct}%).
                 </p>
               )}
             </div>
@@ -405,7 +431,7 @@ export default function PriorCloseSpreads() {
         </button>
       </div>
 
-      <TodaySetup width={form.spread_width} roundStrikes={form.round_strikes} />
+      <TodaySetup width={form.spread_width} roundStrikes={form.round_strikes} isAdmin={canSeePnl} />
 
       <PageGuide
         guideKey="prior-close-spreads"
@@ -420,6 +446,7 @@ export default function PriorCloseSpreads() {
           { text: 'Each card shows the win rate with the short strike at the prior close, 5 points beyond it, or 10 points beyond it. Below the win rate you can see wins, partial losses and full losses, and how often price never even traded through the short strike. Hover any card for a plain-English explanation.', targetId: 'pcs-summary' },
           { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Export CSV downloads the full list.', targetId: 'pcs-detail' },
           ...(canSeePnl ? [
+            { text: 'Admin: use Check Date in the top box to see whether any past day was an Edge Setup, which spread it suggested, and how each strike finished. Click Back to Today to return to the live view.', targetId: 'pcs-today' },
             { text: 'Admin: the P&L columns estimate the opening credit for the selected distance and add up the result of selling one spread every day. These are model estimates, not actual fills.', targetId: 'pcs-register' },
           ] : []),
         ]}
