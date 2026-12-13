@@ -119,7 +119,7 @@ function SpreadRow({ title, subtitle, accent, stats, side, canSeePnl, width }) {
               color={winColor(s.win_pct)}
               sub={`${s.wins} W · ${s.partials} P · ${s.losses} L  of ${s.days}`}
               sub2={canSeePnl && s.total_pnl != null
-                ? `Never touched ${s.untouched_pct}% · Est. P&L ${money(s.total_pnl)}`
+                ? `Never touched ${s.untouched_pct}% · P&L ${money(s.total_pnl)}`
                 : `Never touched ${s.untouched_pct}%`}
               tooltip={[
                 `${s.wins} of ${s.days} days (${s.win_pct}%) expired worthless`,
@@ -127,7 +127,7 @@ function SpreadRow({ title, subtitle, accent, stats, side, canSeePnl, width }) {
                 `Win = SPX closed on the safe side of the short strike. Partial = closed between the two strikes. Loss = closed past the long strike.`,
                 `Never touched = SPX did not trade through the short strike at any point that day (${s.untouched} days).`,
                 ...(canSeePnl && s.total_pnl != null
-                  ? [`Est. P&L sells one spread each day at the estimated opening credit (avg $${s.avg_credit}) and holds to the close.`]
+                  ? [`P&L sells one spread each day at the opening credit (avg $${s.avg_credit}) and holds to the close. Credits are actual traded prices from 9:31–9:35 ET where recorded (Dec 2024 on), a model estimate before that.`]
                   : []),
               ]}
             />
@@ -596,6 +596,98 @@ function TodaySetup({ width, roundStrikes, isAdmin, checkDate, setCheckDate, col
   );
 }
 
+// ── Summary: average win / loss per day, week and month ──────────────────────
+
+const CONTRACTS = [1, 2, 5, 10];
+
+function PnlSummary({ pnl, width, filterText }) {
+  const offs = OFFSETS.filter(o => pnl[o]);
+  const [off, setOff] = useState(offs.includes('10') ? '10' : offs[0]);
+  const [qty, setQty] = useState(1);
+  const p = pnl[off] ?? pnl[offs[0]];
+  if (!p) return null;
+
+  const usd = v => (v == null ? '—' : `${v < 0 ? '-' : v > 0 ? '+' : ''}$${Math.abs(v * qty).toLocaleString(undefined, { maximumFractionDigits: 0 })}`);
+  const tone = v => (v == null ? 'text-[var(--c-text-faint)]' : v > 0 ? 'text-[var(--c-emerald)]' : v < 0 ? 'text-[var(--c-rose)]' : 'text-[var(--c-text-secondary)]');
+  const ROWS = [
+    ['daily',   'Daily',   'trading day'],
+    ['weekly',  'Weekly',  'week'],
+    ['monthly', 'Monthly', 'month'],
+  ];
+
+  return (
+    <div id="pcs-pnl" className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)]">
+      <div className="flex flex-wrap items-center gap-3 border-b border-[var(--c-border)] px-4 py-3">
+        <p className="text-xs font-semibold uppercase tracking-widest text-[var(--c-text-dimmed)]">Summary — Average Win / Loss</p>
+        <div className="ml-auto flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] uppercase tracking-wider text-[var(--c-text-dimmed)]">Strike:</span>
+            {offs.map(o => (
+              <button key={o} type="button" onClick={() => setOff(o)}
+                className={`rounded px-2 py-0.5 text-[10px] font-semibold transition ${
+                  off === o ? 'bg-cyan-500/15 text-[var(--c-cyan)]' : 'text-[var(--c-text-dimmed)] hover:text-[var(--c-text-secondary)]'}`}>
+                {OFFSET_LABEL[o]}
+              </button>
+            ))}
+          </div>
+          <div id="pcs-contracts" className="flex items-center gap-1">
+            <span className="text-[10px] uppercase tracking-wider text-[var(--c-text-dimmed)]">Contracts:</span>
+            {CONTRACTS.map(n => (
+              <button key={n} type="button" onClick={() => setQty(n)}
+                className={`min-w-[28px] rounded px-2 py-0.5 text-[10px] font-semibold transition ${
+                  qty === n ? 'bg-violet-500/20 text-[var(--c-violet-strong)]' : 'text-[var(--c-text-dimmed)] hover:text-[var(--c-text-secondary)]'}`}>
+                {n}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="border-b border-[var(--c-border-subtle)] text-[10px] uppercase tracking-widest text-[var(--c-text-faint)]">
+            <th className="px-4 py-2 text-left">Period</th>
+            <th className="px-3 py-2 text-right">Periods Traded</th>
+            <th className="px-3 py-2 text-right">Winning Periods</th>
+            <th className="px-3 py-2 text-right">Avg Win</th>
+            <th className="px-3 py-2 text-right">Avg Loss</th>
+            <th className="px-3 py-2 text-right">Avg Net</th>
+            <th className="px-4 py-2 text-right">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ROWS.map(([k, label, unit]) => {
+            const r = p[k];
+            return (
+              <tr key={k} className="border-b border-white/[0.04]">
+                <td className="px-4 py-2 font-semibold text-[var(--c-text-primary)]">{label}</td>
+                <td className="px-3 py-2 text-right font-mono text-[var(--c-text-secondary)]">{r.periods}</td>
+                <td className="px-3 py-2 text-right font-mono text-[var(--c-text-secondary)]"
+                  title={`Share of ${unit}s that finished with a profit`}>{r.win_pct}%</td>
+                <td className={`px-3 py-2 text-right font-mono ${tone(r.avg_win)}`}
+                  title={`Average result of the ${unit}s that made money`}>{usd(r.avg_win)}</td>
+                <td className={`px-3 py-2 text-right font-mono ${tone(r.avg_loss)}`}
+                  title={`Average result of the ${unit}s that lost money`}>{usd(r.avg_loss)}</td>
+                <td className={`px-3 py-2 text-right font-mono font-bold ${tone(r.avg_net)}`}
+                  title={`Average result across every ${unit}, wins and losses together`}>{usd(r.avg_net)}</td>
+                <td className={`px-4 py-2 text-right font-mono font-bold ${tone(r.total)}`}>{usd(r.total)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      <p className="px-4 py-2 text-[9px] leading-relaxed text-[var(--c-text-faint)]">
+        Sells {qty} {width}-pt spread{qty > 1 ? 's' : ''} at the open on each day included ({filterText.charAt(0).toLowerCase() + filterText.slice(1)}) and holds to the close.
+        Weeks and months only count periods with at least one trade.{' '}
+        {p.market_days > 0 && `Credits use actual traded prices from the first five minutes (9:31–9:35 ET) for ${p.market_days} day${p.market_days === 1 ? '' : 's'}${p.first_market_date ? ` from ${p.first_market_date} on` : ''}. `}
+        {p.model_days > 0 && `${p.model_days} earlier day${p.model_days === 1 ? '' : 's'} use a pricing-model estimate instead, which tends to run high. `}
+        Commissions and fees are not included.
+      </p>
+    </div>
+  );
+}
+
 // ── Main page ────────────────────────────────────────────────────────────────
 
 export default function PriorCloseSpreads() {
@@ -652,12 +744,12 @@ export default function PriorCloseSpreads() {
     const cols = ['Date', 'Spread', 'Edge Setup', 'Prior Close', 'Prior High', 'Prior Low', 'Open', 'High', 'Low', 'Close',
       'Gap Pts', 'Gap %', '14d ATR', 'Gap/ATR', 'VIX'];
     OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Short`, `${OFFSET_SHORT[o]} Long`, `${OFFSET_SHORT[o]} Result`, `${OFFSET_SHORT[o]} Touched`));
-    if (canSeePnl) OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Est Credit`, `${OFFSET_SHORT[o]} Est P&L`));
+    if (canSeePnl) OFFSETS.forEach(o => cols.push(`${OFFSET_SHORT[o]} Credit`, `${OFFSET_SHORT[o]} P&L`, `${OFFSET_SHORT[o]} Price Source`, `${OFFSET_SHORT[o]} Model Credit`));
     const rows = results.days.map(d => {
       const r = [d.date, d.side === 'put' ? 'Put' : 'Call', d.edge ? 1 : 0, d.prior_close, d.prior_high, d.prior_low,
         d.open, d.high, d.low, d.close, d.gap, d.gap_pct, d.atr ?? '', d.gap_atr ?? '', d.vix ?? ''];
       OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.short, l.long, l.result, l.touched ? 1 : 0); });
-      if (canSeePnl) OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.credit ?? '', l.pnl ?? ''); });
+      if (canSeePnl) OFFSETS.forEach(o => { const l = d.legs[o]; r.push(l.credit ?? '', l.pnl ?? '', l.basis === 'market' ? 'Actual' : l.basis === 'model' ? 'Model' : '', l.model_credit ?? (l.basis === 'model' ? l.credit : '') ?? ''); });
       return r.join(',');
     });
     const a = document.createElement('a');
@@ -699,11 +791,12 @@ export default function PriorCloseSpreads() {
           { text: 'Set the spread width and choose whether strikes are rounded to real 5-point SPX strikes. Rounding always moves the short strike further away from price, never closer.', targetId: 'pcs-strikes' },
           { text: 'Click Run Query to calculate the results.', targetId: 'pcs-run' },
           { text: 'Each card shows the win rate with the short strike at the prior close, 5 points beyond it, or 10 points beyond it. Below the win rate you can see wins, partial losses and full losses, and how often price never even traded through the short strike. Hover any card for a plain-English explanation.', targetId: 'pcs-summary' },
+          { text: 'Summary shows the average win and loss per trading day, week and month if you sold the spread at the open on every day included and held it to the close. Pick the strike distance and the number of contracts (1, 2, 5 or 10) to see the dollars change. Recent days use actual traded prices; older days use an estimate that tends to run high.', targetId: 'pcs-pnl' },
           { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Click any date to open that day in the Edge Setup box at the top of the page. Export CSV downloads the full list.', targetId: 'pcs-detail' },
           ...(canSeePnl ? [
             { text: 'Admin: use Check Date in the top box to see whether any past day was an Edge Setup, which spread it suggested, and how each strike finished. Click Back to Today to return to the live view.', targetId: 'pcs-today' },
             { text: 'Admin: pick a date with Check Date to see Spread Value Through the Day, which charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Below it, SPX price for the same minutes shows the prior close and your short strike, so you can see how close price came. Hover either chart to read both at the same time. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
-            { text: 'Admin: the P&L columns estimate the opening credit for the selected distance and add up the result of selling one spread every day. These are model estimates, not actual fills.', targetId: 'pcs-register' },
+            { text: 'Admin: the P&L columns show the opening credit for the selected distance and add up the result of selling one spread every day. From Dec 2024 on the credit is the actual traded price at 9:31–9:35 ET; earlier days (marked with a dot) use a model estimate, which tends to run high.', targetId: 'pcs-register' },
           ] : []),
         ]}
       />
@@ -833,6 +926,11 @@ export default function PriorCloseSpreads() {
                 )}
               </div>
 
+              {/* ── P&L summary (everyone) ──────────────────────────── */}
+              {s.pnl && Object.keys(s.pnl).length > 0 && (
+                <PnlSummary pnl={s.pnl} width={width} filterText={FILTER_TEXT[results.params.day_filter]} />
+              )}
+
               {/* ── Day detail ──────────────────────────────────────── */}
               <div id="pcs-detail" className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)]">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--c-border)] px-4 py-3">
@@ -841,7 +939,7 @@ export default function PriorCloseSpreads() {
                   </p>
                   {canSeePnl && (
                     <div id="pcs-register" className="flex items-center gap-1.5">
-                      <span className="text-[10px] uppercase tracking-wider text-[var(--c-text-dimmed)]">Est. P&amp;L:</span>
+                      <span className="text-[10px] uppercase tracking-wider text-[var(--c-text-dimmed)]">P&amp;L:</span>
                       {OFFSETS.map(o => (
                         <button key={o} type="button" onClick={() => setRegOffset(o)}
                           className={`rounded px-2 py-0.5 text-[10px] font-semibold transition ${
@@ -852,7 +950,7 @@ export default function PriorCloseSpreads() {
                           {OFFSET_LABEL[o]}
                         </button>
                       ))}
-                      <span className="text-[10px] text-[var(--c-text-faint)]">· ${width} wide · model credit</span>
+                      <span className="text-[10px] text-[var(--c-text-faint)]">· ${width} wide · actual prices where recorded</span>
                     </div>
                   )}
                   <button onClick={exportCsv}
@@ -871,7 +969,7 @@ export default function PriorCloseSpreads() {
                             {OFFSET_LABEL[o]}
                           </th>
                         ))}
-                        {canSeePnl && <th colSpan={3} className="border-l border-[var(--c-border-subtle)] px-2 pt-2 text-center text-[var(--c-violet-strong)]/80">Est. ({OFFSET_SHORT[regOffset]})</th>}
+                        {canSeePnl && <th colSpan={3} className="border-l border-[var(--c-border-subtle)] px-2 pt-2 text-center text-[var(--c-violet-strong)]/80">P&amp;L ({OFFSET_SHORT[regOffset]})</th>}
                       </tr>
                       <tr className="border-b border-[var(--c-border-subtle)] text-[10px] uppercase tracking-widest text-[var(--c-text-faint)]">
                         <th className="px-3 py-2 text-left">Date</th>
@@ -942,6 +1040,13 @@ export default function PriorCloseSpreads() {
                             {canSeePnl && [
                               <td key="cr" className="border-l border-[var(--c-border-subtle)] px-2 py-1.5 text-right font-mono text-[var(--c-text-muted)]">
                                 {reg.credit != null ? `$${reg.credit.toFixed(2)}` : '—'}
+                                {reg.basis === 'model' && (
+                                  <span title="Model estimate — no traded prices recorded for this day"
+                                    className="ml-0.5 text-[var(--c-amber)]">•</span>
+                                )}
+                                {reg.basis === 'market' && reg.model_credit != null && (
+                                  <span title={`Actual traded price (9:31–9:35 ET). The model would have estimated $${reg.model_credit.toFixed(2)}.`} className="ml-0.5 cursor-help text-[var(--c-text-faint)]">ⓘ</span>
+                                )}
                               </td>,
                               <td key="pl" className={`px-2 py-1.5 text-right font-mono font-semibold ${
                                 reg.pnl == null ? 'text-[var(--c-text-faint)]' : reg.pnl >= 0 ? 'text-[var(--c-emerald)]' : 'text-[var(--c-rose)]'}`}>
@@ -962,7 +1067,7 @@ export default function PriorCloseSpreads() {
                   WIN* = expired worthless but price traded through the short strike at some point during the day.
                   {results.params.day_filter !== 'edge' && ' EDGE = the day met the Edge Setup conditions: a gap of at least ¼ of the 14-day average daily range, and an open beyond the prior day’s high (gap up) or low (gap down).'}{' '}
                   Strikes are measured from the prior day’s close; puts on gap-up days, calls on gap-down days, held to the close.
-                  {canSeePnl && ' Est. credit: Black-Scholes at the open, 0DTE, VIX open as volatility — model estimate, not actual fills.'}
+                  {canSeePnl && ' Credit: actual traded spread price averaged over 9:31–9:35 ET (Massive, last trades, not bid/ask) where recorded, from Dec 2024 on. Days marked • have no recorded prices and use a model estimate (Black-Scholes at the open, VIX as volatility), which tends to run high.'}
                 </p>
               </div>
             </>
