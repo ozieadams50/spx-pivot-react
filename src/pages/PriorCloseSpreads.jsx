@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { apiFetch } from '../lib/api';
 import PageGuide from '../components/PageGuide';
 import { useAuth } from '../context/AuthContext';
@@ -138,6 +138,194 @@ function SpreadRow({ title, subtitle, accent, stats, side, canSeePnl, width }) {
   );
 }
 
+// ── Today's setup card (top of page) ────────────────────────────────────────
+
+function fmtDay(iso) {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function Check({ ok, children }) {
+  return (
+    <div className="flex items-start gap-2 text-xs">
+      <span className={`mt-px font-bold ${ok ? 'text-[var(--c-emerald-strong)]' : 'text-[var(--c-rose-strong)]'}`}>{ok ? '✓' : '✗'}</span>
+      <span className="text-[var(--c-text-secondary)]">{children}</span>
+    </div>
+  );
+}
+
+const LIVE_STATUS = {
+  win:     { cls: 'bg-emerald-500/20 text-[var(--c-emerald-strong)]', label: 'SAFE NOW' },
+  partial: { cls: 'bg-amber-500/20 text-[var(--c-amber)]',            label: 'BETWEEN STRIKES' },
+  loss:    { cls: 'bg-rose-500/20 text-[var(--c-rose-strong)]',       label: 'PAST LONG STRIKE' },
+};
+
+function TodaySetup({ width, roundStrikes }) {
+  const [t, setT]     = useState(null);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    let alive = true, timer;
+    async function load() {
+      try {
+        const p = new URLSearchParams({ spread_width: width, round_strikes: String(roundStrikes) });
+        const r = await apiFetch(`/historical/prior-close-spreads/today?${p}`);
+        if (!alive) return;
+        setT(r); setErr('');
+        // Refresh every minute while the session is live or about to open
+        if (r.is_live || r.awaiting_open) timer = setTimeout(load, 60_000);
+      } catch (e) {
+        if (alive) setErr(e.message ?? 'Could not load today’s setup.');
+      }
+    }
+    load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [width, roundStrikes]);
+
+  if (err) return (
+    <div className="mb-4 rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)] px-4 py-3 text-xs text-[var(--c-text-faint)]">{err}</div>
+  );
+  if (!t) return (
+    <div className="mb-4 h-24 animate-pulse rounded-2xl border border-[var(--c-border)] bg-[var(--c-bg-panel)]" />
+  );
+
+  const isPut  = t.side === 'put';
+  const kind   = isPut ? 'Put' : 'Call';
+  const hist   = t.history;
+  // Recommend the distance with the best Edge Setup win rate (ties go to the farther strike)
+  const best   = hist ? OFFSETS.reduce((a, o) => (hist[o].win_pct >= hist[a].win_pct ? o : a), '0') : '10';
+  const rec    = t.legs?.[best];
+  const closed = !t.is_live;
+
+  const heading = t.is_today ? (t.is_live ? 'Today’s Setup' : 'Today’s Setup · Closed') : 'Last Trading Day';
+
+  return (
+    <div id="pcs-today" className={`mb-4 rounded-2xl border p-4 ${
+      t.edge
+        ? isPut ? 'border-emerald-500/40 bg-emerald-500/[0.06]' : 'border-rose-500/40 bg-rose-500/[0.06]'
+        : 'border-[var(--c-border)] bg-[var(--c-bg-panel)]'
+    }`}>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--c-text-dimmed)]">{heading}</p>
+        <p className="text-xs font-semibold text-[var(--c-text-primary)]">{fmtDay(t.session_date)}</p>
+        {t.is_live && (
+          <span className="flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-[var(--c-emerald-strong)]">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />LIVE
+          </span>
+        )}
+        {t.awaiting_open && (
+          <span className="text-[10px] text-[var(--c-text-faint)]">Today’s setup will be checked at the 9:30 AM ET open.</span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-12 gap-4">
+        {/* Verdict + checklist */}
+        <div className="col-span-5 space-y-3">
+          {t.edge ? (
+            <div>
+              <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-bold text-[var(--c-violet-strong)]">EDGE SETUP</span>
+              <p className={`mt-1.5 text-xl font-bold ${isPut ? 'text-[var(--c-emerald)]' : 'text-[var(--c-rose)]'}`}>
+                Sell a {kind} Credit Spread
+              </p>
+              {rec && (
+                <p className="mt-1 text-sm text-[var(--c-text-secondary)]">
+                  Short <span className="font-mono font-bold text-[var(--c-text-primary)]">{rec.short}{kind[0]}</span>
+                  {' / '}Long <span className="font-mono font-bold text-[var(--c-text-primary)]">{rec.long}{kind[0]}</span>
+                  <span className="text-[var(--c-text-dimmed)]"> · {best === '0' ? 'at' : `${best} pts ${isPut ? 'below' : 'above'}`} the prior close · 0DTE · hold to close</span>
+                </p>
+              )}
+              {hist && (
+                <p className="mt-1 text-[11px] text-[var(--c-text-muted)]">
+                  This spread won on {hist[best].wins} of {hist[best].days} Edge Setup {kind.toLowerCase()} days over the last 3 years ({hist[best].win_pct}%).
+                </p>
+              )}
+            </div>
+          ) : (
+            <div>
+              <p className="text-xl font-bold text-[var(--c-text-muted)]">No Edge Setup</p>
+              <p className="mt-1 text-[11px] text-[var(--c-text-faint)]">
+                {t.side
+                  ? 'Both conditions below must be met. No trade is suggested for this day.'
+                  : 'SPX opened exactly at the prior close. No trade is suggested for this day.'}
+              </p>
+            </div>
+          )}
+
+          {t.side && (
+            <div className="space-y-1.5 rounded-xl border border-[var(--c-border)] bg-[var(--c-hover-faint)] p-3">
+              <Check ok={t.gap_ok}>
+                Gap {isPut ? 'up' : 'down'} of {Math.abs(t.gap).toFixed(1)} pts is {t.gap_atr}× the 14-day average range
+                <span className="text-[var(--c-text-faint)]"> (needs {t.min_gap_atr}× or more, about {(t.atr * t.min_gap_atr).toFixed(1)} pts)</span>
+              </Check>
+              <Check ok={t.beyond_prior_range}>
+                Opened at {t.open} {isPut ? `above the prior day’s high of ${t.prior_high}` : `below the prior day’s low of ${t.prior_low}`}
+              </Check>
+            </div>
+          )}
+        </div>
+
+        {/* Strikes at each distance */}
+        <div className="col-span-7">
+          <div className="mb-2 grid grid-cols-4 gap-2 text-center">
+            {[['Prior Close', t.prior_close], ['Open', t.open], [t.is_live ? 'Last' : 'Close', t.last], ['Day Range', `${t.low} – ${t.high}`]].map(([l, v]) => (
+              <div key={l} className="rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-panel)] px-2 py-1.5">
+                <p className="text-[9px] uppercase tracking-wider text-[var(--c-text-dimmed)]">{l}</p>
+                <p className="font-mono text-xs font-semibold text-[var(--c-text-primary)]">{v}</p>
+              </div>
+            ))}
+          </div>
+
+          {t.side && t.edge && (
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-[9px] uppercase tracking-widest text-[var(--c-text-faint)]">
+                  <th className="py-1 text-left">Distance</th>
+                  <th className="py-1 text-right">Short</th>
+                  <th className="py-1 text-right">Long</th>
+                  <th className="py-1 text-right">3-Yr Edge Win Rate</th>
+                  <th className="py-1 text-center">{closed ? 'Result' : 'Right Now'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {OFFSETS.map(o => {
+                  const l = t.legs[o];
+                  const h = hist?.[o];
+                  const b = closed ? RESULT_BADGE[l.status] : LIVE_STATUS[l.status];
+                  return (
+                    <tr key={o} className={`border-t border-white/[0.04] ${o === best ? 'bg-violet-500/[0.08]' : ''}`}>
+                      <td className="py-1.5 text-[var(--c-text-secondary)]">
+                        {OFFSET_LABEL[o]}
+                        {o === best && <span className="ml-1.5 rounded bg-violet-500/20 px-1 text-[8px] font-bold text-[var(--c-violet-strong)]">SUGGESTED</span>}
+                      </td>
+                      <td className="py-1.5 text-right font-mono text-[var(--c-text-primary)]">{l.short}</td>
+                      <td className="py-1.5 text-right font-mono text-[var(--c-text-dimmed)]">{l.long}</td>
+                      <td className={`py-1.5 text-right font-mono font-semibold ${h ? winColor(h.win_pct) : 'text-[var(--c-text-faint)]'}`}
+                        title={h ? `${h.wins} wins, ${h.partials} partial, ${h.losses} losses on ${h.days} Edge Setup ${kind.toLowerCase()} days` : ''}>
+                        {h ? `${h.win_pct}%` : '—'}
+                      </td>
+                      <td className="py-1.5 text-center">
+                        <span title={l.touched ? 'Price has traded through the short strike today' : 'Price has not reached the short strike'}
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${b.cls}`}>
+                          {b.label}{l.touched && l.status === 'win' ? '*' : ''}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          {t.edge && (
+            <p className="mt-1.5 text-[9px] text-[var(--c-text-faint)]">
+              {width}-pt wide spread. {closed ? 'Result is based on the closing price.' : '“Right now” compares the current SPX price with each strike; the spread is judged on the close.'}
+              {' '}* = price traded through the short strike at some point.
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── Main page ────────────────────────────────────────────────────────────────
 
 export default function PriorCloseSpreads() {
@@ -217,11 +405,14 @@ export default function PriorCloseSpreads() {
         </button>
       </div>
 
+      <TodaySetup width={form.spread_width} roundStrikes={form.round_strikes} />
+
       <PageGuide
         guideKey="prior-close-spreads"
         title="How often a credit spread placed at the prior day’s close would have expired worthless."
         description="When SPX opens above yesterday’s close, this page tests selling a put credit spread at or below that close. When it opens below, it tests a call credit spread at or above it. Each spread is held to the close, and the page shows how often it won at three distances from the prior close."
         steps={[
+          { text: 'The box at the top checks today against the Edge Setup rules once SPX opens at 9:30 AM ET. On an Edge Setup day it suggests the credit spread to sell, with the strikes and how often that spread has won on past Edge Setup days. On weekends, holidays and before the open it shows the last trading day.', targetId: 'pcs-today' },
           { text: 'Pick the date range you want to study. The page will tell you if you ask for dates outside the history it has.', targetId: 'pcs-inputs' },
           { text: 'Choose which days to include. Gap Up days are tested with put spreads, Gap Down days with call spreads, and All Gaps includes both. Edge Setup keeps only the larger gaps that also opened beyond the prior day’s high or low, the days where the prior close has held up best.', targetId: 'pcs-filter' },
           { text: 'Set the spread width and choose whether strikes are rounded to real 5-point SPX strikes. Rounding always moves the short strike further away from price, never closer.', targetId: 'pcs-strikes' },
