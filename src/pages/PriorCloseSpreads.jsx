@@ -164,66 +164,128 @@ const LIVE_STATUS = {
 const toMin = hhmm => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
 const fmtTime = hhmm => { const [h, m] = hhmm.split(':').map(Number); return `${h > 12 ? h - 12 : h}:${String(m).padStart(2, '0')}`; };
 
-function SpreadValueChart({ series, width, model, best }) {
-  const [hover, setHover] = useState(null);
-  const W = 640, H = 170, L = 34, R = 10, T = 10, B = 22;
+function SpreadValueChart({ series, width, model, best, spx = [], priorClose, shortStrike, side }) {
+  const [hoverMin, setHoverMin] = useState(null);
+  const W = 640, L = 44, R = 10;
   const x0 = toMin('09:31'), x1 = toMin('16:00');
-  const yMax = Math.max(width, ...series.map(p => p.v));
   const X = m => L + ((m - x0) / (x1 - x0)) * (W - L - R);
-  const Y = v => T + (1 - v / yMax) * (H - T - B);
-  const path = series.map((p, i) => `${i ? 'L' : 'M'}${X(toMin(p.t)).toFixed(1)},${Y(p.v).toFixed(1)}`).join('');
-  const yTicks = [0, yMax / 2, yMax];
   const xTicks = ['10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00'];
+
+  // Top panel: spread value
+  const H1 = 150, T1 = 10, B1 = 6;
+  const yMax = Math.max(width, ...series.map(p => p.v));
+  const Y1 = v => T1 + (1 - v / yMax) * (H1 - T1 - B1);
+  const path1 = series.map((p, i) => `${i ? 'L' : 'M'}${X(toMin(p.t)).toFixed(1)},${Y1(p.v).toFixed(1)}`).join('');
+
+  // Bottom panel: SPX price, with the prior close and short strike as reference lines
+  const H2 = 120, T2 = 8, B2 = 20;
+  const prices = spx.map(p => p.p);
+  const refs = [priorClose, shortStrike].filter(v => v != null);
+  const lo0 = Math.min(...prices, ...refs), hi0 = Math.max(...prices, ...refs);
+  const pad = Math.max(2, (hi0 - lo0) * 0.08);
+  const lo = lo0 - pad, hi = hi0 + pad;
+  const Y2 = v => T2 + (1 - (v - lo) / (hi - lo)) * (H2 - T2 - B2);
+  const path2 = spx.map((p, i) => `${i ? 'L' : 'M'}${X(toMin(p.t)).toFixed(1)},${Y2(p.p).toFixed(1)}`).join('');
+
+  const nearest = (arr, m) => {
+    let best_ = null, d = Infinity;
+    for (const p of arr) { const dd = Math.abs(toMin(p.t) - m); if (dd < d) { d = dd; best_ = p; } }
+    return best_;
+  };
+  const hv = hoverMin != null ? nearest(series, hoverMin) : null;
+  const hp = hoverMin != null && spx.length ? nearest(spx, hoverMin) : null;
+  const hx = hoverMin != null ? X(Math.min(x1, Math.max(x0, hoverMin))) : null;
 
   function onMove(e) {
     const r = e.currentTarget.getBoundingClientRect();
     const m = x0 + ((e.clientX - r.left) / r.width * W - L) / (W - L - R) * (x1 - x0);
-    let bi = 0, d = Infinity;
-    series.forEach((p, i) => { const dd = Math.abs(toMin(p.t) - m); if (dd < d) { d = dd; bi = i; } });
-    setHover(series[bi]);
+    setHoverMin(Math.round(m));
   }
 
+  const room = hp && shortStrike != null ? (side === 'put' ? hp.p - shortStrike : shortStrike - hp.p) : null;
+
   return (
-    <div className="relative">
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
-        {yTicks.map(v => (
+    <div className="relative" onMouseMove={onMove} onMouseLeave={() => setHoverMin(null)}>
+      <p className="text-[9px] uppercase tracking-wider text-[var(--c-text-dimmed)]">Spread value</p>
+      <svg viewBox={`0 0 ${W} ${H1}`} className="w-full">
+        {[0, yMax / 2, yMax].map(v => (
           <g key={v}>
-            <line x1={L} x2={W - R} y1={Y(v)} y2={Y(v)} stroke="var(--c-border-subtle)" strokeWidth="1" />
-            <text x={L - 5} y={Y(v) + 3} textAnchor="end" fontSize="9" fill="var(--c-text-faint)">${v.toFixed(2)}</text>
+            <line x1={L} x2={W - R} y1={Y1(v)} y2={Y1(v)} stroke="var(--c-border-subtle)" strokeWidth="1" />
+            <text x={L - 5} y={Y1(v) + 3} textAnchor="end" fontSize="9" fill="var(--c-text-faint)">${v.toFixed(2)}</text>
           </g>
-        ))}
-        {xTicks.map(tk => (
-          <text key={tk} x={X(toMin(tk))} y={H - 6} textAnchor="middle" fontSize="9" fill="var(--c-text-faint)">{fmtTime(tk)}</text>
         ))}
         {model != null && (
           <g>
-            <line x1={L} x2={W - R} y1={Y(model)} y2={Y(model)} stroke="var(--c-text-dimmed)" strokeWidth="1" strokeDasharray="4 3" />
-            <text x={W - R} y={Y(model) - 4} textAnchor="end" fontSize="9" fill="var(--c-text-dimmed)">Model estimate ${model.toFixed(2)}</text>
+            <line x1={L} x2={W - R} y1={Y1(model)} y2={Y1(model)} stroke="var(--c-text-dimmed)" strokeWidth="1" strokeDasharray="4 3" />
+            <text x={W - R} y={Y1(model) - 4} textAnchor="end" fontSize="9" fill="var(--c-text-dimmed)">Model estimate ${model.toFixed(2)}</text>
           </g>
         )}
-        <path d={path} fill="none" stroke="var(--c-cyan)" strokeWidth="2" strokeLinejoin="round" />
+        <path d={path1} fill="none" stroke="var(--c-cyan)" strokeWidth="2" strokeLinejoin="round" />
         {best && (
           <g>
-            <circle cx={X(toMin(best.t))} cy={Y(best.v)} r="4.5" fill="var(--c-cyan)" stroke="var(--c-bg-panel)" strokeWidth="2" />
-            <text x={X(toMin(best.t))} y={Math.max(T + 8, Y(best.v) - 8)}
+            <circle cx={X(toMin(best.t))} cy={Y1(best.v)} r="4.5" fill="var(--c-cyan)" stroke="var(--c-bg-panel)" strokeWidth="2" />
+            <text x={X(toMin(best.t))} y={Math.max(T1 + 8, Y1(best.v) - 8)}
               textAnchor={X(toMin(best.t)) > W - 90 ? 'end' : X(toMin(best.t)) < L + 60 ? 'start' : 'middle'}
               fontSize="9" fontWeight="600" fill="var(--c-text-primary)">
               Best ${best.v.toFixed(2)} at {fmtTime(best.t)}
             </text>
           </g>
         )}
-        {hover && (
+        {hx != null && (
           <g pointerEvents="none">
-            <line x1={X(toMin(hover.t))} x2={X(toMin(hover.t))} y1={T} y2={H - B} stroke="var(--c-text-faint)" strokeWidth="1" />
-            <circle cx={X(toMin(hover.t))} cy={Y(hover.v)} r="4" fill="var(--c-cyan)" stroke="var(--c-bg-panel)" strokeWidth="2" />
+            <line x1={hx} x2={hx} y1={T1} y2={H1 - B1} stroke="var(--c-text-faint)" strokeWidth="1" />
+            {hv && <circle cx={X(toMin(hv.t))} cy={Y1(hv.v)} r="4" fill="var(--c-cyan)" stroke="var(--c-bg-panel)" strokeWidth="2" />}
           </g>
         )}
       </svg>
-      {hover && (
-        <div className="pointer-events-none absolute top-0 whitespace-nowrap rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-dropdown)] px-2 py-1 text-[10px] shadow-xl"
-          style={{ left: `${(X(toMin(hover.t)) / W) * 100}%`, transform: X(toMin(hover.t)) > W / 2 ? 'translateX(calc(-100% - 8px))' : 'translateX(8px)' }}>
-          <p className="font-semibold text-[var(--c-text-primary)]">{fmtTime(hover.t)} ET</p>
-          <p className="text-[var(--c-text-secondary)]">Spread value ${hover.v.toFixed(2)} (${(hover.v * 100).toFixed(0)} per spread)</p>
+
+      {spx.length > 0 && (
+        <>
+          <p className="mt-1 text-[9px] uppercase tracking-wider text-[var(--c-text-dimmed)]">SPX price</p>
+          <svg viewBox={`0 0 ${W} ${H2}`} className="w-full">
+            {[lo + pad, (lo + hi) / 2, hi - pad].map(v => (
+              <g key={v}>
+                <line x1={L} x2={W - R} y1={Y2(v)} y2={Y2(v)} stroke="var(--c-border-subtle)" strokeWidth="1" />
+                <text x={L - 5} y={Y2(v) + 3} textAnchor="end" fontSize="9" fill="var(--c-text-faint)">{v.toFixed(0)}</text>
+              </g>
+            ))}
+            {priorClose != null && (
+              <g>
+                <line x1={L} x2={W - R} y1={Y2(priorClose)} y2={Y2(priorClose)} stroke="var(--c-text-dimmed)" strokeWidth="1" strokeDasharray="4 3" />
+                <text x={L + 4} y={Y2(priorClose) - 3} fontSize="9" fill="var(--c-text-dimmed)">Prior close {priorClose}</text>
+              </g>
+            )}
+            {shortStrike != null && (
+              <g>
+                <line x1={L} x2={W - R} y1={Y2(shortStrike)} y2={Y2(shortStrike)} stroke="var(--c-text-secondary)" strokeWidth="1" strokeDasharray="2 2" />
+                <text x={W - R} y={Y2(shortStrike) + (side === 'put' ? 10 : -3)} textAnchor="end" fontSize="9" fill="var(--c-text-secondary)">Short strike {shortStrike}</text>
+              </g>
+            )}
+            <path d={path2} fill="none" stroke="var(--c-violet-strong)" strokeWidth="2" strokeLinejoin="round" />
+            {xTicks.map(tk => (
+              <text key={tk} x={X(toMin(tk))} y={H2 - 6} textAnchor="middle" fontSize="9" fill="var(--c-text-faint)">{fmtTime(tk)}</text>
+            ))}
+            {hx != null && (
+              <g pointerEvents="none">
+                <line x1={hx} x2={hx} y1={T2} y2={H2 - B2} stroke="var(--c-text-faint)" strokeWidth="1" />
+                {hp && <circle cx={X(toMin(hp.t))} cy={Y2(hp.p)} r="4" fill="var(--c-violet-strong)" stroke="var(--c-bg-panel)" strokeWidth="2" />}
+              </g>
+            )}
+          </svg>
+        </>
+      )}
+
+      {hx != null && (hv || hp) && (
+        <div className="pointer-events-none absolute top-4 whitespace-nowrap rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-dropdown)] px-2 py-1 text-[10px] shadow-xl"
+          style={{ left: `${(hx / W) * 100}%`, transform: hx > W / 2 ? 'translateX(calc(-100% - 8px))' : 'translateX(8px)' }}>
+          <p className="font-semibold text-[var(--c-text-primary)]">{fmtTime((hv ?? hp).t)} ET</p>
+          {hv && <p className="text-[var(--c-text-secondary)]">Spread value ${hv.v.toFixed(2)} (${(hv.v * 100).toFixed(0)} per spread)</p>}
+          {hp && <p className="text-[var(--c-text-secondary)]">SPX {hp.p.toFixed(2)}</p>}
+          {room != null && (
+            <p className="text-[var(--c-text-muted)]">
+              {room >= 0 ? `${room.toFixed(1)} pts from the short strike` : `${Math.abs(room).toFixed(1)} pts past the short strike`}
+            </p>
+          )}
         </div>
       )}
     </div>
@@ -271,7 +333,8 @@ function SpreadValuePanel({ date, width, defaultOffset, kind }) {
             <p className="mb-1 text-[10px] text-[var(--c-text-muted)]">
               Sell {leg.short}{kind[0]} / buy {leg.long}{kind[0]} · dollars per spread = value × 100
             </p>
-            <SpreadValueChart series={leg.series} width={d.spread_width} model={leg.model_credit} best={leg.best} />
+            <SpreadValueChart series={leg.series} width={d.spread_width} model={leg.model_credit} best={leg.best}
+              spx={d.spx} priorClose={d.prior_close} shortStrike={leg.short} side={d.side} />
           </div>
           <div className="col-span-4 space-y-2">
             <div className="grid grid-cols-2 gap-2">
@@ -639,7 +702,7 @@ export default function PriorCloseSpreads() {
           { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Click any date to open that day in the Edge Setup box at the top of the page. Export CSV downloads the full list.', targetId: 'pcs-detail' },
           ...(canSeePnl ? [
             { text: 'Admin: use Check Date in the top box to see whether any past day was an Edge Setup, which spread it suggested, and how each strike finished. Click Back to Today to return to the live view.', targetId: 'pcs-today' },
-            { text: 'Admin: pick a date with Check Date to see Spread Value Through the Day, which charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
+            { text: 'Admin: pick a date with Check Date to see Spread Value Through the Day, which charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Below it, SPX price for the same minutes shows the prior close and your short strike, so you can see how close price came. Hover either chart to read both at the same time. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
             { text: 'Admin: the P&L columns estimate the opening credit for the selected distance and add up the result of selling one spread every day. These are model estimates, not actual fills.', targetId: 'pcs-register' },
           ] : []),
         ]}
