@@ -430,7 +430,7 @@ export default function PriorCloseSpreads() {
                             <td className="px-3 py-1.5 font-mono text-[var(--c-text-secondary)]">
                               {d.date}
                               {d.edge && results.params.day_filter !== 'edge' && (
-                                <span title="Edge setup day" className="ml-1 rounded bg-violet-500/20 px-1 text-[8px] font-bold text-[var(--c-violet-strong)]">EDGE</span>
+                                <span title={`Edge Setup day — both conditions were met at the open:\n1. The gap was at least ¼ of the 14-day average daily range (this day: ${d.gap_atr}×).\n2. SPX opened ${d.side === 'put' ? 'above the prior day’s high' : 'below the prior day’s low'}.`} className="ml-1 rounded bg-violet-500/20 px-1 text-[8px] font-bold text-[var(--c-violet-strong)]">EDGE</span>
                               )}
                             </td>
                             <td className="px-2 py-1.5">
@@ -482,6 +482,7 @@ export default function PriorCloseSpreads() {
                 </div>
                 <p className="border-t border-[var(--c-border)] px-4 py-2 text-[9px] text-[var(--c-text-faint)]">
                   WIN* = expired worthless but price traded through the short strike at some point during the day.
+                  {results.params.day_filter !== 'edge' && ' EDGE = the day met the Edge Setup conditions: a gap of at least ¼ of the 14-day average daily range, and an open beyond the prior day’s high (gap up) or low (gap down).'}{' '}
                   Strikes are measured from the prior day’s close; puts on gap-up days, calls on gap-down days, held to the close.
                   {canSeePnl && ' Est. credit: Black-Scholes at the open, 0DTE, VIX open as volatility — model estimate, not actual fills.'}
                 </p>
