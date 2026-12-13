@@ -159,6 +159,156 @@ const LIVE_STATUS = {
   loss:    { cls: 'bg-rose-500/20 text-[var(--c-rose-strong)]',       label: 'PAST LONG STRIKE' },
 };
 
+// ── Admin: spread value through the day (Massive minute bars) ────────────────
+
+const toMin = hhmm => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+const fmtTime = hhmm => { const [h, m] = hhmm.split(':').map(Number); return `${h > 12 ? h - 12 : h}:${String(m).padStart(2, '0')}`; };
+
+function SpreadValueChart({ series, width, model, best }) {
+  const [hover, setHover] = useState(null);
+  const W = 640, H = 170, L = 34, R = 10, T = 10, B = 22;
+  const x0 = toMin('09:31'), x1 = toMin('16:00');
+  const yMax = Math.max(width, ...series.map(p => p.v));
+  const X = m => L + ((m - x0) / (x1 - x0)) * (W - L - R);
+  const Y = v => T + (1 - v / yMax) * (H - T - B);
+  const path = series.map((p, i) => `${i ? 'L' : 'M'}${X(toMin(p.t)).toFixed(1)},${Y(p.v).toFixed(1)}`).join('');
+  const yTicks = [0, yMax / 2, yMax];
+  const xTicks = ['10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00'];
+
+  function onMove(e) {
+    const r = e.currentTarget.getBoundingClientRect();
+    const m = x0 + ((e.clientX - r.left) / r.width * W - L) / (W - L - R) * (x1 - x0);
+    let bi = 0, d = Infinity;
+    series.forEach((p, i) => { const dd = Math.abs(toMin(p.t) - m); if (dd < d) { d = dd; bi = i; } });
+    setHover(series[bi]);
+  }
+
+  return (
+    <div className="relative">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+        {yTicks.map(v => (
+          <g key={v}>
+            <line x1={L} x2={W - R} y1={Y(v)} y2={Y(v)} stroke="var(--c-border-subtle)" strokeWidth="1" />
+            <text x={L - 5} y={Y(v) + 3} textAnchor="end" fontSize="9" fill="var(--c-text-faint)">${v.toFixed(2)}</text>
+          </g>
+        ))}
+        {xTicks.map(tk => (
+          <text key={tk} x={X(toMin(tk))} y={H - 6} textAnchor="middle" fontSize="9" fill="var(--c-text-faint)">{fmtTime(tk)}</text>
+        ))}
+        {model != null && (
+          <g>
+            <line x1={L} x2={W - R} y1={Y(model)} y2={Y(model)} stroke="var(--c-text-dimmed)" strokeWidth="1" strokeDasharray="4 3" />
+            <text x={W - R} y={Y(model) - 4} textAnchor="end" fontSize="9" fill="var(--c-text-dimmed)">Model estimate ${model.toFixed(2)}</text>
+          </g>
+        )}
+        <path d={path} fill="none" stroke="var(--c-cyan)" strokeWidth="2" strokeLinejoin="round" />
+        {best && (
+          <g>
+            <circle cx={X(toMin(best.t))} cy={Y(best.v)} r="4.5" fill="var(--c-cyan)" stroke="var(--c-bg-panel)" strokeWidth="2" />
+            <text x={X(toMin(best.t))} y={Math.max(T + 8, Y(best.v) - 8)}
+              textAnchor={X(toMin(best.t)) > W - 90 ? 'end' : X(toMin(best.t)) < L + 60 ? 'start' : 'middle'}
+              fontSize="9" fontWeight="600" fill="var(--c-text-primary)">
+              Best ${best.v.toFixed(2)} at {fmtTime(best.t)}
+            </text>
+          </g>
+        )}
+        {hover && (
+          <g pointerEvents="none">
+            <line x1={X(toMin(hover.t))} x2={X(toMin(hover.t))} y1={T} y2={H - B} stroke="var(--c-text-faint)" strokeWidth="1" />
+            <circle cx={X(toMin(hover.t))} cy={Y(hover.v)} r="4" fill="var(--c-cyan)" stroke="var(--c-bg-panel)" strokeWidth="2" />
+          </g>
+        )}
+      </svg>
+      {hover && (
+        <div className="pointer-events-none absolute top-0 whitespace-nowrap rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-dropdown)] px-2 py-1 text-[10px] shadow-xl"
+          style={{ left: `${(X(toMin(hover.t)) / W) * 100}%`, transform: X(toMin(hover.t)) > W / 2 ? 'translateX(calc(-100% - 8px))' : 'translateX(8px)' }}>
+          <p className="font-semibold text-[var(--c-text-primary)]">{fmtTime(hover.t)} ET</p>
+          <p className="text-[var(--c-text-secondary)]">Spread value ${hover.v.toFixed(2)} (${(hover.v * 100).toFixed(0)} per spread)</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SpreadValuePanel({ date, width, defaultOffset, kind }) {
+  const [d, setD]     = useState(null);
+  const [err, setErr] = useState('');
+  const [off, setOff] = useState(defaultOffset);
+
+  useEffect(() => { setOff(defaultOffset); }, [defaultOffset, date]);
+  useEffect(() => {
+    let alive = true;
+    setD(null); setErr('');
+    apiFetch(`/historical/prior-close-spreads/minutes?date=${date}&spread_width=${width}`)
+      .then(r => { if (alive) setD(r); })
+      .catch(e => { if (alive) setErr(e.message ?? 'No minute data.'); });
+    return () => { alive = false; };
+  }, [date, width]);
+
+  const leg = d?.legs?.[off];
+  return (
+    <div className="mt-4 border-t border-[var(--c-border)] pt-3">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--c-text-dimmed)]">Spread Value Through the Day</p>
+        <span className="rounded bg-violet-500/20 px-1 text-[8px] font-bold text-[var(--c-violet-strong)]">ADMIN</span>
+        <div className="ml-auto flex gap-1">
+          {OFFSETS.map(o => (
+            <button key={o} type="button" onClick={() => setOff(o)}
+              className={`rounded px-2 py-0.5 text-[10px] font-semibold transition ${
+                off === o ? 'bg-cyan-500/15 text-[var(--c-cyan)]' : 'text-[var(--c-text-dimmed)] hover:text-[var(--c-text-secondary)]'}`}>
+              {OFFSET_LABEL[o]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {err && <p className="text-xs text-[var(--c-text-faint)]">{err}</p>}
+      {!d && !err && <div className="h-40 animate-pulse rounded-xl bg-[var(--c-hover-faint)]" />}
+      {leg && leg.missing && <p className="text-xs text-[var(--c-text-faint)]">No trades recorded for the {leg.short}/{leg.long} {kind.toLowerCase()}s on this day.</p>}
+      {leg && !leg.missing && (
+        <div className="grid grid-cols-12 gap-4">
+          <div className="col-span-8">
+            <p className="mb-1 text-[10px] text-[var(--c-text-muted)]">
+              Sell {leg.short}{kind[0]} / buy {leg.long}{kind[0]} · dollars per spread = value × 100
+            </p>
+            <SpreadValueChart series={leg.series} width={d.spread_width} model={leg.model_credit} best={leg.best} />
+          </div>
+          <div className="col-span-4 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                ['Best Value', `$${leg.best.v.toFixed(2)}`, `at ${fmtTime(leg.best.t)} ET`],
+                ['At the Open', `$${leg.open_value.toFixed(2)}`, `${fmtTime(leg.open_time)} ET`],
+                ['Model Estimate', leg.model_credit != null ? `$${leg.model_credit.toFixed(2)}` : '—', 'at the open'],
+                ['At the Close', `$${leg.close_value.toFixed(2)}`, RESULT_BADGE[leg.result]?.label ?? ''],
+              ].map(([l, v, sub]) => (
+                <div key={l} className="rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-panel)] px-2 py-1.5">
+                  <p className="text-[9px] uppercase tracking-wider text-[var(--c-text-dimmed)]">{l}</p>
+                  <p className="font-mono text-sm font-bold text-[var(--c-text-primary)]">{v}</p>
+                  <p className="text-[9px] text-[var(--c-text-faint)]">{sub}</p>
+                </div>
+              ))}
+            </div>
+            <table className="w-full text-[10px]">
+              <tbody>
+                {Object.entries(leg.checkpoints).filter(([, v]) => v != null).map(([cp, v]) => (
+                  <tr key={cp} className="border-t border-white/[0.04]">
+                    <td className="py-0.5 text-[var(--c-text-dimmed)]">{fmtTime(cp)} ET</td>
+                    <td className="py-0.5 text-right font-mono text-[var(--c-text-secondary)]">${v.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      <p className="mt-2 text-[9px] text-[var(--c-text-faint)]">
+        Source: Massive 1-minute option trades (last trade of each leg), not bid/ask, so a real fill would usually be a little lower.
+        Uses the listed 5-point strikes. History starts about 2 years back; each new day is saved after 4:45 PM ET.
+      </p>
+    </div>
+  );
+}
+
 function TodaySetup({ width, roundStrikes, isAdmin }) {
   const [t, setT]     = useState(null);
   const [err, setErr] = useState('');
@@ -359,6 +509,9 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
           )}
         </div>
       </div>}
+      {!collapsed && isAdmin && t.side && !t.is_live && (
+        <SpreadValuePanel date={t.session_date} width={width} defaultOffset={best} kind={kind} />
+      )}
     </div>
   );
 }
@@ -458,6 +611,7 @@ export default function PriorCloseSpreads() {
           { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Export CSV downloads the full list.', targetId: 'pcs-detail' },
           ...(canSeePnl ? [
             { text: 'Admin: use Check Date in the top box to see whether any past day was an Edge Setup, which spread it suggested, and how each strike finished. Click Back to Today to return to the live view.', targetId: 'pcs-today' },
+            { text: 'Admin: after the close, Spread Value Through the Day charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
             { text: 'Admin: the P&L columns estimate the opening credit for the selected distance and add up the result of selling one spread every day. These are model estimates, not actual fills.', targetId: 'pcs-register' },
           ] : []),
         ]}
