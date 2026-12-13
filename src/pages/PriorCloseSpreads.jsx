@@ -163,6 +163,8 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
   const [t, setT]     = useState(null);
   const [err, setErr] = useState('');
   const [checkDate, setCheckDate] = useState('');   // admin: '' = today / live
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('pcs-today-collapsed') === '1');
+  const toggle = () => setCollapsed(c => { localStorage.setItem('pcs-today-collapsed', c ? '0' : '1'); return !c; });
 
   useEffect(() => {
     let alive = true, timer;
@@ -226,8 +228,12 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
         ? isPut ? 'border-emerald-500/40 bg-emerald-500/[0.06]' : 'border-rose-500/40 bg-rose-500/[0.06]'
         : 'border-[var(--c-border)] bg-[var(--c-bg-panel)]'
     }`}>
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--c-text-dimmed)]">{heading}</p>
+      <div className={`flex flex-wrap items-center gap-2 ${collapsed ? '' : 'mb-3'}`}>
+        <button type="button" onClick={toggle} title={collapsed ? 'Expand' : 'Collapse'}
+          className="flex items-center gap-2 rounded-md text-left hover:opacity-80">
+          <span className={`inline-block text-[10px] text-[var(--c-text-dimmed)] transition-transform duration-150 ${collapsed ? '' : 'rotate-90'}`}>▶</span>
+          <span className="text-[10px] font-bold uppercase tracking-widest text-[var(--c-text-dimmed)]">{heading}</span>
+        </button>
         <p className="text-xs font-semibold text-[var(--c-text-primary)]">{fmtDay(t.session_date)}</p>
         {t.is_live && (
           <span className="flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold text-[var(--c-emerald-strong)]">
@@ -240,10 +246,15 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
         {t.requested_date && t.requested_date !== t.session_date && (
           <span className="text-[10px] text-[var(--c-amber)]">No session on {fmtDay(t.requested_date)}, so this shows the trading day before it.</span>
         )}
+        {collapsed && (t.edge
+          ? <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${isPut ? 'bg-emerald-500/15 text-[var(--c-emerald)]' : 'bg-rose-500/15 text-[var(--c-rose)]'}`}>
+              EDGE · Sell {kind} Credit Spread{rec ? ` ${rec.short}/${rec.long}` : ''}
+            </span>
+          : <span className="rounded bg-[var(--c-hover)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--c-text-muted)]">No Edge Setup</span>)}
         {picker}
       </div>
 
-      <div className="grid grid-cols-12 gap-4">
+      {!collapsed && <div className="grid grid-cols-12 gap-4">
         {/* Verdict + checklist */}
         <div className="col-span-5 space-y-3">
           {t.edge ? (
@@ -347,7 +358,7 @@ function TodaySetup({ width, roundStrikes, isAdmin }) {
             </p>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
