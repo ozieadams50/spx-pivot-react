@@ -303,20 +303,27 @@ function SpreadValueChart({ series, width, model, best, spx = [], priorClose, sh
   );
 }
 
-function SpreadValuePanel({ date, width, defaultOffset, kind }) {
+function SpreadValuePanel({ date, width, defaultOffset, kind, live }) {
   const [d, setD]     = useState(null);
   const [err, setErr] = useState('');
   const [off, setOff] = useState(defaultOffset);
 
   useEffect(() => { setOff(defaultOffset); }, [defaultOffset, date]);
   useEffect(() => {
-    let alive = true;
+    let alive = true, timer;
     setD(null); setErr('');
-    apiFetch(`/historical/prior-close-spreads/minutes?date=${date}&spread_width=${width}`)
-      .then(r => { if (alive) setD(r); })
-      .catch(e => { if (alive) setErr(e.message ?? 'No minute data.'); });
-    return () => { alive = false; };
-  }, [date, width]);
+    async function load() {
+      try {
+        const r = await apiFetch(`/historical/prior-close-spreads/minutes?date=${date}&spread_width=${width}`);
+        if (alive) { setD(r); setErr(''); }
+      } catch (e) {
+        if (alive) setErr(e.message ?? 'No minute data.');
+      }
+      if (alive && live) timer = setTimeout(load, 60_000);   // today: new minute every minute
+    }
+    load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [date, width, live]);
 
   const leg = d?.legs?.[off];
   return (
@@ -324,6 +331,9 @@ function SpreadValuePanel({ date, width, defaultOffset, kind }) {
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <p className="text-[10px] font-bold uppercase tracking-widest text-[var(--c-text-dimmed)]">Spread Value Through the Day</p>
         <span className="rounded bg-violet-500/20 px-1 text-[8px] font-bold text-[var(--c-violet-strong)]">ADMIN</span>
+        {d?.is_live && d.last_time && (
+          <span className="text-[10px] text-[var(--c-text-muted)]">Today so far, through {fmtTime(d.last_time)} ET (about 15 minutes behind)</span>
+        )}
         <div className="ml-auto flex gap-1">
           {OFFSETS.map(o => (
             <button key={o} type="button" onClick={() => setOff(o)}
@@ -350,10 +360,12 @@ function SpreadValuePanel({ date, width, defaultOffset, kind }) {
           <div className="col-span-4 space-y-2">
             <div className="grid grid-cols-2 gap-2">
               {[
-                ['Best Value', `$${leg.best.v.toFixed(2)}`, `at ${fmtTime(leg.best.t)} ET`],
+                [d.is_live ? 'Best So Far' : 'Best Value', `$${leg.best.v.toFixed(2)}`, `at ${fmtTime(leg.best.t)} ET`],
                 ['At the Open', `$${leg.open_value.toFixed(2)}`, `${fmtTime(leg.open_time)} ET`],
-                ['Model Estimate', leg.model_credit != null ? `$${leg.model_credit.toFixed(2)}` : '—', 'at the open'],
-                ['At the Close', `$${leg.close_value.toFixed(2)}`, RESULT_BADGE[leg.result]?.label ?? ''],
+                d.is_live ? ['Lowest So Far', `$${leg.low.v.toFixed(2)}`, `at ${fmtTime(leg.low.t)} ET`] : ['Model Estimate', leg.model_credit != null ? `$${leg.model_credit.toFixed(2)}` : '—', 'at the open'],
+                d.is_live
+                  ? ['Latest', `$${leg.close_value.toFixed(2)}`, `at ${fmtTime(leg.series[leg.series.length - 1].t)} ET`]
+                  : ['At the Close', `$${leg.close_value.toFixed(2)}`, RESULT_BADGE[leg.result]?.label ?? ''],
               ].map(([l, v, sub]) => (
                 <div key={l} className="rounded-lg border border-[var(--c-border)] bg-[var(--c-bg-panel)] px-2 py-1.5">
                   <p className="text-[9px] uppercase tracking-wider text-[var(--c-text-dimmed)]">{l}</p>
@@ -377,7 +389,7 @@ function SpreadValuePanel({ date, width, defaultOffset, kind }) {
       )}
       <p className="mt-2 text-[9px] text-[var(--c-text-faint)]">
         Source: Massive 1-minute option trades (last trade of each leg), not bid/ask, so a real fill would usually be a little lower.
-        Uses the listed 5-point strikes. History starts about 2 years back; each new day is saved after 4:45 PM ET.
+        Uses the listed 5-point strikes. History starts about 2 years back; today’s prices update every minute, about 15 minutes behind the market.
       </p>
     </div>
   );
@@ -594,7 +606,7 @@ function TodaySetup({ width, roundStrikes, minCredit, isAdmin, checkDate, setChe
                             ? <span className="text-[var(--c-emerald)]" title={`Spread reached the credit at ${l.entry_time} ET`}>✓ {fmtTime(l.entry_time)}{l.credit != null ? ` · $${l.credit.toFixed(2)}` : ''}</span>
                             : l.entered === false
                               ? <span className="text-[var(--c-text-faint)]" title="Never reached the credit by 10:30 AM ET — no trade">Skipped</span>
-                              : <span className="text-[var(--c-text-faint)]" title={t.is_live ? 'Option prices are saved after the close (4:45 PM ET)' : 'No recorded option prices for this day'}>{t.is_live ? 'Check by 10:30' : '—'}</span>}
+                              : <span className="text-[var(--c-text-faint)]" title={t.is_live ? 'Not reached yet. Option prices run about 15 minutes behind the market' : 'No recorded option prices for this day'}>{t.is_live ? 'Check by 10:30' : '—'}</span>}
                         </td>
                       )}
                       <td className="py-1.5 text-center">
@@ -617,8 +629,8 @@ function TodaySetup({ width, roundStrikes, minCredit, isAdmin, checkDate, setChe
           )}
         </div>
       </div>}
-      {!collapsed && isAdmin && checkDate && t.side && !t.is_live && (
-        <SpreadValuePanel date={t.session_date} width={width} defaultOffset={best} kind={kind} />
+      {!collapsed && isAdmin && (checkDate || t.is_today) && t.side && (
+        <SpreadValuePanel date={t.session_date} width={width} defaultOffset={best} kind={kind} live={t.is_live} />
       )}
     </div>
   );
@@ -828,7 +840,7 @@ export default function PriorCloseSpreads() {
           { text: 'Day Detail lists every day, newest first, with the prior close, the day’s prices, and the short and long strike plus the result for each of the three distances. Click any date to open that day in the Edge Setup box at the top of the page. Export CSV downloads the full list.', targetId: 'pcs-detail' },
           ...(canSeePnl ? [
             { text: 'Admin: use Check Date in the top box to see whether any past day was an Edge Setup, which spread it suggested, and how each strike finished. Click Back to Today to return to the live view.', targetId: 'pcs-today' },
-            { text: 'Admin: pick a date with Check Date to see Spread Value Through the Day, which charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Below it, SPX price for the same minutes shows the prior close and your short strike, so you can see how close price came. Hover either chart to read both at the same time. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
+            { text: 'Admin: Spread Value Through the Day shows today during market hours, updating every minute and running about 15 minutes behind the market. Pick a date with Check Date to see a past day. It charts what the spread traded for each minute, with the best value and when it happened, the value at the open, the model estimate, and the close. Below it, SPX price for the same minutes shows the prior close and your short strike, so you can see how close price came. Hover either chart to read both at the same time. Switch distances with the buttons above the chart.', targetId: 'pcs-today' },
             { text: 'Admin: the P&L columns show the opening credit for the selected distance and add up the result of selling one spread every day. From Dec 2024 on the credit is the actual traded price at 9:31–9:35 ET; earlier days (marked with a dot) use a model estimate, which tends to run high.', targetId: 'pcs-register' },
           ] : []),
         ]}
